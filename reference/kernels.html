@@ -1,0 +1,352 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kernels &mdash; gpyrn 3.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=acc74ff5"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+      <script>window.MathJax = {"options": {"processHtmlClass": "tex2jax_process|mathjax_process|math|output_area"}}</script>
+      <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Mean functions" href="means.html" />
+    <link rel="prev" title="Examples" href="../examples/index.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html">
+            
+              <img src="../_static/logo_gpyrn.png" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started.html">Getting started</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../model_description.html">Model description</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/index.html">Examples</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Kernels</a></li>
+<li class="toctree-l1"><a class="reference internal" href="means.html">Mean functions</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">gpyrn</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Kernels</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/reference/kernels.md.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section class="tex2jax_ignore mathjax_ignore" id="kernels">
+<h1>Kernels<a class="headerlink" href="#kernels" title="Link to this heading"></a></h1>
+<p>This module provides covariance functions for the nodes and weights of the GPRN.</p>
+<p>.. py:module:: gpyrn.kernels</p>
+<p>Covariance functions used for GPRN latent nodes and adaptive weights.</p>
+<p>.. py:class:: Constant(c: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>This kernel returns the square of its constant argument c
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = c^2
+   \)</span>$</p>
+<p>:param c: Constant value</p>
+<p>.. py:class:: CosPeriodic(amplitude, P, ell)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Periodic kernel derived by mapping the squared exponential kernel into thw
+2D space u(t) = [cos(t + phi), sin(t + phi)]</p>
+<p>SPOILER ALERT: If you do the math the phi terms disappear</p>
+<p>:param amplitude: float
+:param P: float
+:param ell_p: float
+:param phi: float</p>
+<p>.. py:class:: Cosine(theta: float, P: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the cosine kernel</p>
+<p>:param theta: Amplitude
+:param P: Period</p>
+<p>.. py:class:: CovarianceFunction(*args)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">object</span></code></p>
+<p>Base class for covariance functions used by GPRN nodes and weights.</p>
+<p>.. py:class:: Derivative(k)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels._unary_operator</span></code></p>
+<p>.. py:method:: Derivative.set_parameters(p)
+:module: gpyrn.kernels</p>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>  Update the differentiated kernel parameters.
+</pre></div>
+</div>
+<p>.. py:class:: Exponential(theta: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>The exponential kernel
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = \theta^2 \, \exp \left( - \frac{|t_i - t_j|}{\ell} \right)
+   \)</span>$</p>
+<p>:param theta: Amplitude
+:param ell: Characteristic lenght scale</p>
+<p>.. py:class:: GammaExp(theta, gamma, l)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the gamma-exponential kernel</p>
+<p>:param theta: Amplitude
+:param gamma: Shape parameter ( 0 &lt; gamma &lt;= 2)
+:param l: Lenght scale</p>
+<p>.. py:class:: HarmonicPeriodic(N, amplitude, P, ell)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of a periodic kernel that models a periodic signal
+with a N number of harmonics. Obtained by mapping the squared exponetial
+with the Lagrange trigonometric identities</p>
+<p>:param N: int
+:param amplitude: float
+:param P: float
+:param ell: float</p>
+<p>.. py:class:: Linear(c)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the Linear kernel</p>
+<p>:param c: Constant</p>
+<p>.. py:class:: Matern32(theta: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the Matern 3/2 kernel. This kernel arise when setting
+v=3/2 in the matern family of kernels</p>
+<p>:param theta: Amplitude
+:param ell: Characteristic lenght scale</p>
+<p>.. py:class:: Matern52(theta: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the Matern 5/2 kernel. This kernel arise when setting v=5/2
+in the matern family of kernels</p>
+<p>:param theta: Amplitude
+:param ell: Characteristic lenght scale</p>
+<p>.. py:class:: Multiplication(k1, k2)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels._operator</span></code></p>
+<p>Product of two covariance functions</p>
+<p>.. py:class:: NewPeriodic(amplitude, alpha2, P, l)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of a new periodic kernel derived from mapping the rational
+quadratic kernel to the 2D space u(x) = (cos x, sin x)</p>
+<p>:param amplitude: float
+:param alpha2: float
+:param P: float
+:param l: float</p>
+<p>.. py:class:: NewRQP(amplitude, alpha1, alpha2, ell_e, P, ell_p)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of a new quasi-periodic kernel. Derived from mapping the rational
+quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
+a rational quadratic kernel</p>
+<p>:param amplitude: float
+:param alpha1: float
+:param ell_e: float
+:param P: float
+:param ell_p: float
+:param alpha2: float</p>
+<p>.. py:class:: Paciorek(amplitude, ell_1, ell_2)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of the modified Paciorek’s kernel (stationary version).</p>
+<p>:param amplitude: float
+:param ell_1: float
+:param ell_2: float</p>
+<p>.. py:class:: Periodic(theta: float, P: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Periodic kernel, also known as the exponential sine squared
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = \theta^2 \, \exp \left[ - \frac{2 \sin^2 \left( \frac{\pi (t_i - t_j)}{P} \right)}{\ell^2} \right]
+   \)</span>$</p>
+<p>:param theta: Amplitude
+:param P: Period
+:param ell: Lenght scale</p>
+<p>Note: Parameterization
+Note that the periodic kernel is sometimes parameterized differently,
+namely using <span class="math notranslate nohighlight">\(\Gamma = 2/\ell^2\)</span>.</p>
+<p>.. py:class:: Piecewise(eta)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>third-order piecewise polynomial kernel</p>
+<p>:param eta: float</p>
+<p>.. py:class:: Polynomial(theta, a, b, c)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>the polynomial kernel</p>
+<p>:param theta: Amplitude ???
+:param a: Real value &gt; 0
+:param b: Real value &gt;= 0
+:param c: Integer value
+:param wn: White noise amplitude</p>
+<p>.. py:class:: QuasiCosPeriodic(amplitude, ell_e, P, ell_p)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>This kernel is the product between the cosPeriodic kernel
+and the squared exponential kernel, it is just another the quasi-periodic
+kernel.</p>
+<p>:param amplitude: float
+:param ell_e: float
+:param ell_p: float
+:param P: float</p>
+<p>.. py:class:: QuasiHarmonicPeriodic(N, amplitude, ell_e, P, ell_p)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of a quasi-periodic kernel that models a periodic signals
+with a N number of harmonics. Comes from the multiplication of the
+squared exponential by the HarmonicPeriodic</p>
+<p>:param N: int
+:param amplitude: float
+:param ell_e: float
+:param P: float
+:param ell_p: float</p>
+<p>.. py:class:: QuasiNewPeriodic(amplitude, alpha2, ell_e, P, ell_p)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Definition of a new quasi-periodic kernel. Derived from mapping the rational
+quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
+a squared exponential kernel</p>
+<p>:param amplitude: float
+:param alpha2: float
+:param ell_e: float
+:param P: float
+:param ell_p: float</p>
+<p>.. py:class:: QuasiPeriodic(theta: float, elle: float, P: float, ellp: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>This kernel is the product between the periodic kernel and the squared
+exponential kernel, and is commonly known as the quasi-periodic kernel
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = \theta^2 \,
+                 \exp \left[ - \frac{(t_i - t_j)^2}{2 \ell_e^2} - \frac{2 \sin^2 \left( \frac{\pi (t_i - t_j)}{P} \right)}{\ell_p^2} \right]
+   \)</span>$</p>
+<p>:param theta: Amplitude
+:param elle: Evolutionary length scale
+:param P: Kernel periodicity
+:param ellp: Length scale of the periodic component</p>
+<p>Info:
+The <code class="docutils literal notranslate"><span class="pre">QuasiPeriodic</span></code> kernel is implemented on its own for convenience,
+but it is exactly equivalent to the product of a <code class="docutils literal notranslate"><span class="pre">SquaredExponential</span></code>
+and a <code class="docutils literal notranslate"><span class="pre">Periodic</span></code> kernel with the same parameters.</p>
+<p>.. py:class:: RQP(theta: float, alpha: float, elle: float, P: float, ellp: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Product between the periodic kernel and the rational quadratic kernel that
+we call RQP kernel.</p>
+<p>:param theta: Amplitude
+:param alpha: Alpha of the rational quadratic kernel
+:param elle: Aperiodic length scale
+:param P: Periodic repetitions of the kernel
+:param ellp: Periodic length scale</p>
+<p>.. py:class:: RationalQuadratic(theta: float, alpha: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>The rational quadratic kernel
+$<span class="math notranslate nohighlight">\(
+   \)</span>$</p>
+<p>:param theta: Amplitude of the kernel
+:param alpha: Amplitude of large and small scale variations
+:param ell: Characteristic lenght scale to define the kernel “smoothness”</p>
+<p>.. py:class:: SquaredExponential(theta: float, ell: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Squared Exponential kernel, also known as radial basis function
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = \theta^2 \, \exp \left[ - \frac{(t_i - t_j)^2}{2 \ell^2} \right]
+   \)</span>$</p>
+<p>:param theta: Amplitude
+:param ell: Length-scale</p>
+<p>.. py:class:: Sum(k1, k2)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels._operator</span></code></p>
+<p>Sum of two covariance functions</p>
+<p>.. py:class:: WhiteNoise(w: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>White noise (diagonal) kernel
+$<span class="math notranslate nohighlight">\(
+     K_{ij} = w^2 \, \delta_{ij}
+   \)</span>$</p>
+<p>:param w: White noise amplitude</p>
+<p>.. py:attribute:: covFunction
+:module: gpyrn.kernels</p>
+<p>alias of :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="../examples/index.html" class="btn btn-neutral float-left" title="Examples" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="means.html" class="btn btn-neutral float-right" title="Mean functions" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2026, João Camacho.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

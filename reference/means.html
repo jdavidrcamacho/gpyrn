@@ -1,0 +1,165 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mean functions &mdash; gpyrn 3.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+
+  
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=acc74ff5"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="prev" title="Kernels" href="kernels.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html">
+            
+              <img src="../_static/logo_gpyrn.png" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../getting_started.html">Getting started</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../model_description.html">Model description</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/index.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="kernels.html">Kernels</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Mean functions</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">gpyrn</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Mean functions</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/reference/means.md.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section class="tex2jax_ignore mathjax_ignore" id="mean-functions">
+<h1>Mean functions<a class="headerlink" href="#mean-functions" title="Link to this heading"></a></h1>
+<p>This module provides mean functions for the outputs of the GPRN. Each class
+derives from <code class="docutils literal notranslate"><span class="pre">MeanFunction</span></code> and can be added or multiplied to other
+<code class="docutils literal notranslate"><span class="pre">MeanFunction</span></code> instances.</p>
+<p>.. py:module:: gpyrn.means</p>
+<p>Deterministic mean functions for GPRN outputs.</p>
+<p>.. py:class:: Constant(c: float)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>A constant mean function</p>
+<p>:param c: The constant value of the mean function</p>
+<p>.. py:class:: Cubic(cub: float, quad: float, slope: float, intercept: float)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>A 3rd degree polynomial mean function
+<code class="docutils literal notranslate"><span class="pre">m(t)</span> <span class="pre">=</span> <span class="pre">cub</span> <span class="pre">*</span> <span class="pre">t³</span> <span class="pre">+</span> <span class="pre">quad</span> <span class="pre">*</span> <span class="pre">t²</span> <span class="pre">+</span> <span class="pre">slope</span> <span class="pre">*</span> <span class="pre">t</span> <span class="pre">+</span> <span class="pre">intercept</span></code></p>
+<p>:param cub: The cubic term
+:param quad: The quadratic term
+:param slope: The linear term
+:param intercept: The intercept</p>
+<p>.. py:class:: Linear(slope: float, intercept: float)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>A linear mean function, using the mean time as reference
+<code class="docutils literal notranslate"><span class="pre">m(t)</span> <span class="pre">=</span> <span class="pre">slope</span> <span class="pre">*</span> <span class="pre">(t</span> <span class="pre">-</span> <span class="pre">mean(t))</span> <span class="pre">+</span> <span class="pre">intercept</span></code></p>
+<p>:param slope: The slope of the linear function
+:param intercept: The intercept, using mean(t) as reference</p>
+<p>.. py:class:: MultiConstant(offsets: ~numpy.ndarray, obsid: ~numpy.ndarray, time: ~numpy.ndarray)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>Contant mean function for multiple instruments</p>
+<p>:param offsets: Values of the between-instrument offsets and the average
+value of the last instrument: [off_1, off_2, …, avg_n]
+Offsets are relative to the last instrument.
+:param obsid: Indices of observations corresponding to each instrument. These
+should be one-based: [1, 1, …, 2, 2, 2, …, 3]
+:param time: Observed times. Should be the same size as <code class="docutils literal notranslate"><span class="pre">obsid</span></code>.</p>
+<p>.. py:class:: Parabola(quad: float, slope: float, intercept: float)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>A 2nd degree polynomial mean function
+<code class="docutils literal notranslate"><span class="pre">m(t)</span> <span class="pre">=</span> <span class="pre">quad</span> <span class="pre">*</span> <span class="pre">t²</span> <span class="pre">+</span> <span class="pre">slope</span> <span class="pre">*</span> <span class="pre">t</span> <span class="pre">+</span> <span class="pre">intercept</span></code></p>
+<p>:param quad: The quadratic term
+:param slope: The linear term
+:param intercept: The intercept</p>
+<p>.. py:class:: Sine(amplitude: float, period: float, phase: float)
+:module: gpyrn.means</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
+<p>A sinusoidal mean function
+<code class="docutils literal notranslate"><span class="pre">m(t)</span> <span class="pre">=</span> <span class="pre">amplitude</span> <span class="pre">*</span> <span class="pre">sin(2*pi*t/P</span> <span class="pre">+</span> <span class="pre">phase)</span></code></p>
+<p>:param amplitude: The amplitude of the sinusoidal function
+:param period: The period of the sinusoidal function
+:param phase: The phase of the sinusoidal function</p>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="kernels.html" class="btn btn-neutral float-left" title="Kernels" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2026, João Camacho.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
