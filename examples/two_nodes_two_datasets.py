@@ -1,20 +1,25 @@
+from pathlib import Path
+
 import matplotlib.pylab as plt
 import numpy as np
-
-plt.close("all")
 from matplotlib.ticker import AutoMinorLocator
 
 from gpyrn import kernels
 from gpyrn import means as mean_functions
 from gpyrn import variational
 
-time = np.linspace(0, 100, 25)
-y1 = 20 * np.sin(2 * np.pi * time / 31)
-y1err = np.random.rand(25)
-y2 = 25 * np.sin(2 * np.pi * time / 31 + 0.5 * np.pi)
-y2err = np.random.rand(25)
+plt.close("all")
 
-plt.figure()
+time = np.linspace(0, 100, 25)
+rng = np.random.default_rng(42)
+y1 = 20 * np.sin(2 * np.pi * time / 31)
+y1err = rng.uniform(0.1, 1.0, time.size)
+y2 = 25 * np.sin(2 * np.pi * time / 31 + 0.5 * np.pi)
+y2err = rng.uniform(0.1, 1.0, time.size)
+output_dir = Path(__file__).parent / "output"
+output_dir.mkdir(exist_ok=True)
+
+data_figure = plt.figure()
 plt.errorbar(time, y1, y1err, fmt="ob", markersize=7, label="y1")
 plt.errorbar(time, y2, y2err, fmt="or", markersize=7, label="y2")
 plt.xlabel("Time (days)")
@@ -87,4 +92,10 @@ axs["weight 4"].set(xlabel="", ylabel="4th weight")
 axs["weight 4"].plot(tstar, b[1][3].T, "-b")
 
 
-plt.show()
+fig.savefig(
+    output_dir / "two_nodes_two_datasets_gprn.png",
+    dpi=150,
+    bbox_inches="tight",
+)
+plt.close(data_figure)
+plt.close(fig)

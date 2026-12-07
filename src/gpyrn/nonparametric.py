@@ -1,3 +1,5 @@
+"""Experimental nonparametric variational inference for GPRNs."""
+
 import numpy as np
 from scipy.linalg import LinAlgError, cholesky, inv
 from scipy.optimize import minimize
@@ -48,9 +50,9 @@ class NonparametricInference:
         self.yerr = np.array(yerrs).reshape(self.p, self.N)  # matrix p*N of errors
         self.yerr2 = self.yerr**2
         # check if the input was correct
-        assert (
-            int((i + 1) / 2) == self.p
-        ), "Given data and number of components dont match"
+        assert int((i + 1) / 2) == self.p, (
+            "Given data and number of components dont match"
+        )
 
     def _mean(self, means, time=None):
         """Evaluate output mean functions.

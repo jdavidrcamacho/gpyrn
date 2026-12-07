@@ -30,37 +30,24 @@ class GaussianProcess:
 
     def _kernel_matrix(self, kernel, time):
         """Returns a cov matrix when evaluating a given kernel at inputs time"""
-        if isinstance(
-            kernel,
-            (
-                kernels.HarmonicPeriodic,
-                kernels.QuasiHarmonicPeriodic,
-                kernels.Polynomial,
-            ),
-        ):
-            r = time[:, None]
-            s = time[None, :]
-            return kernel(r, s)
-        r = time[:, None] - time[None, :]
-        K = kernel(r) + 1.25e-12 * np.diag(np.diag(np.ones_like(r)))
+        t1 = time[:, None]
+        t2 = time[None, :]
+        r = t1 - t2
+        if getattr(kernel, "requires_absolute_times", False):
+            K = kernel(r, t1, t2)
+        else:
+            K = kernel(r)
+        K = K + 1.25e-12 * np.eye(time.size)
         return K
 
     def _predict_kernel_matrix(self, kernel, time):
-        if isinstance(
-            kernel,
-            (
-                kernels.HarmonicPeriodic,
-                kernels.QuasiHarmonicPeriodic,
-                kernels.Polynomial,
-            ),
-        ):
-            r = time[:, None]
-            s = self.time[None, :]
-            return kernel(r, s)
-        """ To be used in prediction() """
-        r = time[:, None] - self.time[None, :]
-        K = kernel(r)
-        return K
+        """Build prediction-to-training cross-covariances."""
+        t1 = time[:, None]
+        t2 = self.time[None, :]
+        r = t1 - t2
+        if getattr(kernel, "requires_absolute_times", False):
+            return kernel(r, t1, t2)
+        return kernel(r)
 
     def new_kernel(self, kernel, new_pars):
         """Create a copy of a kernel with updated parameters.
@@ -91,7 +78,7 @@ class GaussianProcess:
             k2_params = []
             for j, _ in enumerate(kernel.k2.pars):
                 k2_params.append(new_pars[len(kernel.k1.pars) + j])
-            new_k = type(kernel.k1)(*k1_params) * type(kernel.k1)(*k2_params)
+            new_k = type(kernel.k1)(*k1_params) * type(kernel.k2)(*k2_params)
             return new_k
         # if we are working with a "single" kernel
         else:
@@ -110,18 +97,21 @@ class GaussianProcess:
         Returns:
             Predictive mean and variance vectors.
         """
-        cov = self._kernel_matrix(kernel, self.time) + np.diag(v)  # K
-        L1 = cho_factor(cov)
-        sol = cho_solve(L1, m)
+        cov = self._kernel_matrix(kernel, self.time)
+        factor = cho_factor(cov)
+        alpha = cho_solve(factor, m)
         # Kstar
         Kstar = self._predict_kernel_matrix(kernel, time)
         # Kstarstar
         Kstarstar = self._kernel_matrix(kernel, time)
-        y_mean = np.dot(Kstar, sol)  # mean
-        kstarT_k_kstar = []
-        for i, _ in enumerate(time):
-            kstarT_k_kstar.append(np.dot(Kstar, cho_solve(L1, Kstar[i, :])))
-        y_cov = Kstarstar - kstarT_k_kstar
+        y_mean = Kstar @ alpha
+        projected = cho_solve(factor, Kstar.T)
+        conditional_cov = Kstarstar - Kstar @ projected
+        variational_projection = Kstar @ cho_solve(
+            factor, np.diag(np.asarray(v)) @ projected
+        )
+        y_cov = conditional_cov + variational_projection
+        y_cov = 0.5 * (y_cov + y_cov.T)
         y_var = np.diag(y_cov)  # variance
         return y_mean, y_var
 

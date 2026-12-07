@@ -1,9 +1,12 @@
 # Examples
 
+The repository contains deterministic examples for fitting one dataset, two
+datasets with one latent node, and two datasets with two latent nodes. They can
+all be run headlessly with:
 
+```bash
+make run-examples
+```
 
-These are some examples on how to use `gpyrn`. We will be adding more in the
-near future.
-
-- [One dataset](/examples/one_dataset)
-- TODO: Several datasets
+The scripts and their generated figures are described in the
+[examples README](https://github.com/jdavidrcamacho/gpyrn/tree/main/examples).

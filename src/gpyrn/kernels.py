@@ -1,6 +1,15 @@
+"""Covariance functions used for GPRN latent nodes and adaptive weights."""
+
 import numpy as np
 
 from .utils import _array_input
+
+
+def _evaluate(kernel, r, t1=None, t2=None):
+    """Evaluate a child kernel, including kernels using absolute times."""
+    if getattr(kernel, "requires_absolute_times", False):
+        return kernel(r, t1, t2)
+    return kernel(r)
 
 
 class CovarianceFunction:
@@ -28,7 +37,8 @@ class CovarianceFunction:
     @_array_input
     def set_parameters(self, p):
         msg = f"too few parameters for kernel {self.__class__.__name__}"
-        assert len(p) >= self.pars.size, msg
+        if len(p) < self.pars.size:
+            raise ValueError(msg)
         if len(p) > self.pars.size:
             p = list(p)
             self.pars = np.array(p[: self.pars.size], dtype=float)
@@ -59,13 +69,33 @@ class _operator(CovarianceFunction):
         self.k2 = k2
         self.kerneltype = "complex"
         self.pars = np.r_[self.k1.pars, self.k2.pars]
+        self.requires_absolute_times = any(
+            getattr(k, "requires_absolute_times", False) for k in (k1, k2)
+        )
+
+    def get_parameters(self):
+        """Return parameters from both child kernels."""
+        return np.r_[self.k1.get_parameters(), self.k2.get_parameters()]
+
+    @_array_input
+    def set_parameters(self, p):
+        """Update child kernels and return any unused parameter values."""
+        required = self.k1.pars.size + self.k2.pars.size
+        if len(p) < required:
+            raise ValueError(f"too few parameters for kernel {self.__class__.__name__}")
+        remainder = self.k1.set_parameters(p)
+        if remainder is None:
+            remainder = np.array([], dtype=float)
+        remainder = self.k2.set_parameters(remainder)
+        self.pars = self.get_parameters()
+        return remainder
 
 
 class Sum(_operator):
     """Sum of two covariance functions"""
 
-    def __call__(self, r):
-        return self.k1(r) + self.k2(r)
+    def __call__(self, r, t1=None, t2=None):
+        return _evaluate(self.k1, r, t1, t2) + _evaluate(self.k2, r, t1, t2)
 
     def __repr__(self):
         return "{0} + {1}".format(self.k1, self.k2)
@@ -74,8 +104,8 @@ class Sum(_operator):
 class Multiplication(_operator):
     """Product of two covariance functions"""
 
-    def __call__(self, r):
-        return self.k1(r) * self.k2(r)
+    def __call__(self, r, t1=None, t2=None):
+        return _evaluate(self.k1, r, t1, t2) * _evaluate(self.k2, r, t1, t2)
 
     def __repr__(self):
         return "{0} * {1}".format(self.k1, self.k2)
@@ -104,6 +134,13 @@ class Derivative(_unary_operator):
     def __repr__(self):
         self.k.pars = self.pars
         return "d {0}".format(self.k)
+
+    @_array_input
+    def set_parameters(self, p):
+        """Update the differentiated kernel parameters."""
+        remainder = self.k.set_parameters(p)
+        self.pars = self.k.pars
+        return remainder
 
 
 class Constant(CovarianceFunction):
@@ -147,9 +184,9 @@ class WhiteNoise(CovarianceFunction):
 
     def __call__(self, r):
         w = self.pars[0]
-        if r.ndim == 2 and r[0, :].shape == r[:, 0].shape:
-            return w**2 * np.diag(np.diag(np.ones_like(r)))
-        return np.full_like(r, w**2)
+        if r.ndim == 2 and r.shape[0] == r.shape[1]:
+            return w**2 * np.eye(r.shape[0])
+        return np.zeros_like(r, dtype=float)
 
 
 class SquaredExponential(CovarianceFunction):
@@ -224,7 +261,7 @@ class Periodic(CovarianceFunction):
         term1 = 4 * np.pi**2 * θ**2
         term2 = ell**2 * np.cos(2 * rP) - 4 * np.sin(rP) ** 2 * np.cos(rP) ** 2
         term3 = np.exp(-2 * np.sin(rP) ** 2 / ell**2)
-        return term1 * term2 * term3
+        return term1 * term2 * term3 / (P**2 * ell**4)
 
 
 class QuasiPeriodic(CovarianceFunction):
@@ -263,23 +300,12 @@ class QuasiPeriodic(CovarianceFunction):
 
     def _dkdxidj(self, r):
         θ, elle, P, ellp = self.pars
-        term1 = 2 * θ**2 / (P**2 * ellp**4 * elle**4)
-        term2 = (
-            P**2 * ellp**4 * elle**2
-            - 2 * P**2 * ellp**4 * r**2
-            - 4 * np.pi * P * ellp**2 * elle**2 * r * np.sin(2 * np.pi * r / P)
-            + 2 * np.pi**2 * ellp**2 * elle**4 * np.cos(2 * np.pi * r / P)
-            - 8
-            * np.pi**2
-            * elle**4
-            * np.sin(np.pi * r / P) ** 2
-            * np.cos(np.pi * r / P) ** 2
+        phase = 2 * np.pi * r / P
+        log_kernel_prime = -r / elle**2 - 2 * np.pi * np.sin(phase) / (P * ellp**2)
+        minus_log_kernel_second = 1 / elle**2 + 4 * np.pi**2 * np.cos(phase) / (
+            P**2 * ellp**2
         )
-        term3 = np.exp(
-            -(ellp**2 * r**2 + 2 * elle**2 * np.sin(np.pi * r / P) ** 2)
-            / (ellp**2 * elle**2)
-        )
-        return term1 * term2 * term3
+        return (minus_log_kernel_second - log_kernel_prime**2) * self(r)
 
 
 class RationalQuadratic(CovarianceFunction):
@@ -434,6 +460,8 @@ class Linear(CovarianceFunction):
         c: Constant
     """
 
+    requires_absolute_times = True
+
     def __init__(self, c):
         super(Linear, self).__init__(c)
         self.tag = "LIN"
@@ -476,6 +504,8 @@ class Polynomial(CovarianceFunction):
         wn: White noise amplitude
     """
 
+    requires_absolute_times = True
+
     def __init__(self, theta, a, b, c):
         super(Polynomial, self).__init__(theta, a, b, c)
         self.tag = "POLY"
@@ -484,8 +514,12 @@ class Polynomial(CovarianceFunction):
         self.b = b
         self.c = c
 
-    def __call__(self, t1, t2):
-        return (self.pars[1] * t1 * t2 + self.pars[2]) ** self.pars[3]
+    def __call__(self, r, t1=None, t2=None):
+        if t2 is None:
+            t1, t2 = r, t1
+        return (
+            self.pars[0] ** 2 * (self.pars[1] * t1 * t2 + self.pars[2]) ** self.pars[3]
+        )
 
 
 class Piecewise(CovarianceFunction):
@@ -643,6 +677,9 @@ class HarmonicPeriodic(CovarianceFunction):
         ell: float
     """
 
+    requires_absolute_times = True
+    _param_names = "N", "theta", "P", "ell"
+
     def __init__(self, N, amplitude, P, ell):
         super(HarmonicPeriodic, self).__init__(N, amplitude, P, ell)
         self.N = N
@@ -651,32 +688,20 @@ class HarmonicPeriodic(CovarianceFunction):
         self.P = P
         self.params_number = 4  # number of hyperparameters
 
-    def __call__(self, t1, t2):
-        first = (
-            np.sin((self.N + 0.5) * 2 * np.pi * t1 / self.P)
-            / 2
-            * np.sin(np.pi * t1 / self.P)
-        )
-        second = (
-            np.sin((self.N + 0.5) * 2 * np.pi * t2 / self.P)
-            / 2
-            * np.sin(np.pi * t2 / self.P)
-        )
-        firstPart = (first - second) ** 2
-        first = 0.5 / np.tan(np.pi * t1 / self.P)
-        second = (
-            np.cos((self.N + 0.5) * 2 * np.pi * t1 / self.P)
-            / 2
-            * np.sin(np.pi * t1 / self.P)
-        )
-        third = 0.5 / np.tan(np.pi * t2 / self.P)
-        fourth = (
-            np.cos((self.N + 0.5) * 2 * np.pi * t2 / self.P)
-            / 2
-            * np.sin(np.pi * t2 / self.P)
-        )
-        secondPart = (first - second - third + fourth) ** 2
-        return self.amplitude**2 * np.exp(-0.5 * (firstPart + secondPart) / self.ell**2)
+    def __call__(self, r, t1=None, t2=None):
+        if t2 is None:
+            t1, t2 = r, t1
+        N, amplitude, period, ell = self.pars
+        harmonics = np.arange(1, int(round(N)) + 1, dtype=float)
+
+        def coordinates(t):
+            phase = 2 * np.pi * np.asarray(t)[..., None] * harmonics / period
+            return np.cos(phase).sum(axis=-1), np.sin(phase).sum(axis=-1)
+
+        cos1, sin1 = coordinates(t1)
+        cos2, sin2 = coordinates(t2)
+        distance2 = (cos1 - cos2) ** 2 + (sin1 - sin2) ** 2
+        return amplitude**2 * np.exp(-0.5 * distance2 / ell**2)
 
 
 class QuasiHarmonicPeriodic(CovarianceFunction):
@@ -693,8 +718,11 @@ class QuasiHarmonicPeriodic(CovarianceFunction):
         ell_p: float
     """
 
+    requires_absolute_times = True
+    _param_names = "N", "theta", "le", "P", "lp"
+
     def __init__(self, N, amplitude, ell_e, P, ell_p):
-        super(QuasiHarmonicPeriodic, self).__init__(amplitude, ell_e, P, ell_p)
+        super(QuasiHarmonicPeriodic, self).__init__(N, amplitude, ell_e, P, ell_p)
         self.N = N
         self.amplitude = amplitude
         self.ell_e = ell_e
@@ -702,34 +730,13 @@ class QuasiHarmonicPeriodic(CovarianceFunction):
         self.ell_p = ell_p
         self.params_number = 5  # number of hyperparameters
 
-    def __call__(self, t1, t2):
-        first = (
-            np.sin((self.N + 0.5) * 2 * np.pi * t1 / self.P)
-            / 2
-            * np.sin(np.pi * t1 / self.P)
-        )
-        second = (
-            np.sin((self.N + 0.5) * 2 * np.pi * t2 / self.P)
-            / 2
-            * np.sin(np.pi * t2 / self.P)
-        )
-        firstPart = (first - second) ** 2
-        first = 0.5 / np.tan(np.pi * t1 / self.P)
-        second = (
-            np.cos((self.N + 0.5) * 2 * np.pi * t1 / self.P)
-            / 2
-            * np.sin(np.pi * t1 / self.P)
-        )
-        third = 0.5 / np.tan(np.pi * t2 / self.P)
-        fourth = (
-            np.cos((self.N + 0.5) * 2 * np.pi * t2 / self.P)
-            / 2
-            * np.sin(np.pi * t2 / self.P)
-        )
-        secondPart = (first - second - third + fourth) ** 2
-        a = np.exp(-0.5 * (firstPart + secondPart) / self.ell_p**2)
-        b = np.exp(-0.5 * (t1 - t2) ** 2 / self.ell_e**2)
-        return self.amplitude**2 * a * b
+    def __call__(self, r, t1=None, t2=None):
+        if t2 is None:
+            t1, t2 = r, t1
+        N, amplitude, ell_e, period, ell_p = self.pars
+        periodic = HarmonicPeriodic(N, 1.0, period, ell_p)(t1, t2)
+        evolution = np.exp(-0.5 * (t1 - t2) ** 2 / ell_e**2)
+        return amplitude**2 * periodic * evolution
 
 
 class CosPeriodic(CovarianceFunction):
@@ -747,15 +754,16 @@ class CosPeriodic(CovarianceFunction):
     """
 
     def __init__(self, amplitude, P, ell):
-        super(CosPeriodic, self).__init__(P, ell)
+        super(CosPeriodic, self).__init__(amplitude, P, ell)
         self.amplitude = amplitude
         self.ell = ell
         self.P = P
         self.params_number = 3  # number of hyperparameters
 
     def __call__(self, r):
-        return self.amplitude**2 * np.exp(
-            -2 * np.cos(np.pi * np.abs(r) / self.P) ** 2 / self.ell**2
+        amplitude, period, ell = self.pars
+        return amplitude**2 * np.exp(
+            -2 * np.sin(np.pi * np.abs(r) / period) ** 2 / ell**2
         )
 
 
@@ -781,9 +789,10 @@ class QuasiCosPeriodic(CovarianceFunction):
         self.params_number = 4
 
     def __call__(self, r):
-        return self.amplitude**2 * np.exp(
-            -2 * np.cos(np.pi * np.abs(r) / self.P) ** 2 / self.ell_p**2
-            - r**2 / (2 * self.ell_e**2)
+        amplitude, ell_e, period, ell_p = self.pars
+        return amplitude**2 * np.exp(
+            -2 * np.sin(np.pi * np.abs(r) / period) ** 2 / ell_p**2
+            - r**2 / (2 * ell_e**2)
         )
 
 

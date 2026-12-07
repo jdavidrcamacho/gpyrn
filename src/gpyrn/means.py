@@ -1,6 +1,8 @@
+"""Deterministic mean functions for GPRN outputs."""
+
 import numpy as np
 
-from .utils import Array, _array_input
+from .utils import _array_input
 
 __all__ = [
     "Constant",
@@ -31,7 +33,8 @@ class MeanFunction:
     @_array_input
     def set_parameters(self, p):
         msg = f"too few parameters for mean {self.__class__.__name__}"
-        assert len(p) >= self.pars.size, msg
+        if len(p) < self.pars.size:
+            raise ValueError(msg)
         if len(p) > self.pars.size:
             p = list(p)
             self.pars = np.array(p[: self.pars.size], dtype=float)
@@ -75,7 +78,8 @@ class Sum(MeanFunction):
     @_array_input
     def set_parameters(self, p):
         msg = f"too few parameters for mean {self.__class__.__name__}"
-        assert len(p) >= self.pars.size, msg
+        if len(p) < self.pars.size:
+            raise ValueError(msg)
         if len(p) > self.pars.size:
             self.pars = np.array(p[: self.pars.size], dtype=float)
             p = self.m1.set_parameters(p)
@@ -106,7 +110,8 @@ class Product(MeanFunction):
     @_array_input
     def set_parameters(self, p):
         msg = f"too few parameters for mean {self.__class__.__name__}"
-        assert len(p) >= self.pars.size, msg
+        if len(p) < self.pars.size:
+            raise ValueError(msg)
         if len(p) > self.pars.size:
             self.pars = np.array(p[: self.pars.size], dtype=float)
             p = self.m1.set_parameters(p)
@@ -170,7 +175,8 @@ class MultiConstant(MeanFunction):
 
         msg = "wrong number of parameters, "
         msg += f"expected {self._parsize} got {len(offsets)}"
-        assert len(offsets) == self._parsize, msg
+        if len(offsets) != self._parsize:
+            raise ValueError(msg)
 
         super().__init__(*offsets)
         self._param_names = [f"off{i}" for i in range(1, self._parsize)]

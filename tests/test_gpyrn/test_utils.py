@@ -69,3 +69,9 @@ def test_truncated_cauchy_samples_stay_within_bounds():
     assert samples.shape == (1000,)
     assert np.all(samples >= -2.0)
     assert np.all(samples <= 3.0)
+
+
+def test_inverse_gamma_from_bounds_matches_requested_tail_probabilities():
+    distribution = utils.inverse_gamma_from_bounds(1.0, 10.0)
+    assert distribution.cdf(1.0) == pytest.approx(0.01, abs=2e-3)
+    assert distribution.sf(10.0) == pytest.approx(0.01, abs=2e-3)

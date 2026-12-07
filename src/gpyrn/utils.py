@@ -1,17 +1,15 @@
 """Utility functions used across :mod:`gpyrn`."""
 
 from functools import wraps
-from random import shuffle
-from typing import Any, Callable, TypeVar, Union, cast
+from typing import Any, Callable, TypeAlias, TypeVar, cast
 
-import matplotlib.pyplot as plt
 import numpy as np
-from jax.numpy import ndarray as jnp_ndarray
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from scipy.stats import invgamma
+from scipy.special import logsumexp as scipy_logsumexp
 
-Array = Union[np.ndarray, jnp_ndarray]
+Array: TypeAlias = np.ndarray
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -146,15 +144,17 @@ def truncated_cauchy_rvs(loc=0, scale=1, a=-1, b=1, size=None):
     return rvs
 
 
-f = lambda x, lims: (
-    np.array(
-        [
-            invgamma(a=x[0], scale=x[1]).cdf(lims[0]) - 0.01,
-            invgamma(a=x[0], scale=x[1]).sf(lims[1]) - 0.01,
-        ]
-    )
-    ** 2
-).sum()
+def _inverse_gamma_objective(x, lims):
+    """Return squared percentile errors for inverse-gamma fitting."""
+    return (
+        np.array(
+            [
+                invgamma(a=x[0], scale=x[1]).cdf(lims[0]) - 0.01,
+                invgamma(a=x[0], scale=x[1]).sf(lims[1]) - 0.01,
+            ]
+        )
+        ** 2
+    ).sum()
 
 
 def inverse_gamma_from_bounds(lower, upper, x0=(1, 5), showit=False):
@@ -171,7 +171,7 @@ def inverse_gamma_from_bounds(lower, upper, x0=(1, 5), showit=False):
     """
     limits = [lower, upper]
     result = minimize(
-        f,
+        _inverse_gamma_objective,
         x0=x0,
         args=limits,
         method="L-BFGS-B",
@@ -180,6 +180,8 @@ def inverse_gamma_from_bounds(lower, upper, x0=(1, 5), showit=False):
     )
     a, b = result.x
     if showit:
+        import matplotlib.pyplot as plt
+
         _, ax = plt.subplots(1, 1, constrained_layout=True)
         d = invgamma(a=a, scale=b)
         x = np.linspace(0.2 * limits[0], 2 * limits[1], 1000)
@@ -198,12 +200,7 @@ def logsumexp(log_summands):
     Returns:
         The log-space sum.
     """
-    a = np.inf
-    x = log_summands.copy()
-    while a == np.inf or a == -np.inf or np.isnan(a):
-        a = x[0] + np.log(1 + np.sum(np.exp(x[1:] - x[0])))
-        shuffle(x)
-    return a
+    return scipy_logsumexp(log_summands)
 
 
 def multivariate_normal_logpdf(r, c, method="cholesky"):
@@ -227,7 +224,9 @@ def multivariate_normal_logpdf(r, c, method="cholesky"):
         return -0.5 * (kk + np.dot(r, alpha) + 2 * np.sum(np.log(np.diag(cho))))
     if method == "solve":
         # Use slogdet and solve
-        (_, d) = np.linalg.slogdet(c)
+        sign, d = np.linalg.slogdet(c)
+        if sign <= 0:
+            raise np.linalg.LinAlgError("covariance matrix must be positive definite")
         alpha = np.linalg.solve(c, r)
         return -0.5 * (kk + np.dot(r, alpha) + d)
 

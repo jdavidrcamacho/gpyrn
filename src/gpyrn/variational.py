@@ -1,24 +1,14 @@
+"""Mean-field variational inference for Gaussian process regression networks."""
+
 import time as time_module
-from functools import partial
 from itertools import chain
-from typing import Tuple
-
-import jax
-import jax.numpy as jnp
-from jax.scipy.linalg import cho_solve as cho_solve_jax
-
-jax.config.update("jax_enable_x64", True)
-
 import numpy as np
-from emcee import EnsembleSampler, backends
-from emcee.utils import sample_ellipsoid
 from scipy.linalg import cho_solve
 from scipy.optimize import minimize
 from scipy.stats import multivariate_normal
 
 from . import gaussian_process, kernels
 from . import means as mean_functions
-from .plotting import plot_prediction
 from .utils import Array, _array_input
 
 
@@ -28,7 +18,6 @@ def compare_results(a, b):  # pragma: no cover
         raise Exception
 
 
-@jax.jit
 def _cholesky(matrix):
     """Return the Cholesky decomposition of a covariance matrix.
 
@@ -38,7 +27,7 @@ def _cholesky(matrix):
     Returns:
         The Cholesky factor and the nugget added to the diagonal.
     """
-    return jnp.linalg.cholesky(matrix), 0.0
+    return np.linalg.cholesky(matrix), 0.0
     #  + 1.25e-6 * np.eye(matrix.shape[0])), 1.25e-6
 
 
@@ -61,9 +50,11 @@ class MeanFieldInference:
 
         # check if the input was correct
         msg = "Number of observed data arrays should be even: y1, y1error, ..."
-        assert len(args) > 0 and len(args) % 2 == 0, msg
+        if not (len(args) > 0 and len(args) % 2 == 0):
+            raise ValueError(msg)
         msg = "Output arrays should all have the same dimensions as time"
-        assert np.all(np.array([len(a) for a in args]) == self.N), msg
+        if not np.all(np.array([len(a) for a in args]) == self.N):
+            raise ValueError(msg)
 
         # number of outputs
         self.p = int(len(args) / 2)
@@ -132,8 +123,13 @@ class MeanFieldInference:
 
         self.nodes = nodes
         self.weights = weights
-        self.means = means
+        self.means = [
+            mean_functions.Constant(mean) if isinstance(mean, (int, float)) else mean
+            for mean in means
+        ]
         self.jitters = np.array(jitters, dtype=float)
+        if np.any(self.jitters < 0):
+            raise ValueError("jitters must be non-negative")
         self._components_set = True
 
     def get_parameters(
@@ -377,19 +373,14 @@ class MeanFieldInference:
         Returns:
             Covariance matrix with a small diagonal nugget.
         """
-        if isinstance(
-            kernel,
-            (
-                kernels.HarmonicPeriodic,
-                kernels.QuasiHarmonicPeriodic,
-                kernels.Polynomial,
-            ),
-        ):
-            r = time[:, None]
-            s = time[None, :]
-            return kernel(r, s)
-        r = time[:, None] - time[None, :]
-        K = kernel(r) + 1e-6 * np.eye(time.size)
+        t1 = time[:, None]
+        t2 = time[None, :]
+        r = t1 - t2
+        if getattr(kernel, "requires_absolute_times", False):
+            K = kernel(r, t1, t2)
+        else:
+            K = kernel(r)
+        K = K + 1e-6 * np.eye(time.size)
         return K
 
     def _tiny_nugget_kernel_matrix(self, kernel, time=None):
@@ -402,19 +393,14 @@ class MeanFieldInference:
         Returns:
             Covariance matrix with a tiny diagonal nugget.
         """
-        if isinstance(
-            kernel,
-            (
-                kernels.HarmonicPeriodic,
-                kernels.QuasiHarmonicPeriodic,
-                kernels.Polynomial,
-            ),
-        ):
-            r = time[:, None]
-            s = time[None, :]
-            return kernel(r, s)
-        r = time[:, None] - time[None, :]
-        K = kernel(r) + 1.25e-12 * np.diag(np.diag(np.ones_like(r)))
+        t1 = time[:, None]
+        t2 = time[None, :]
+        r = t1 - t2
+        if getattr(kernel, "requires_absolute_times", False):
+            K = kernel(r, t1, t2)
+        else:
+            K = kernel(r)
+        K = K + 1.25e-12 * np.eye(time.size)
         return K
 
     def _predict_kernel_matrix(self, kernel, time):
@@ -427,10 +413,11 @@ class MeanFieldInference:
         Returns:
             Cross-covariance matrix.
         """
-        if time.size == 1:
-            r = time - self.time[None, :]
-        else:
-            r = time[:, None] - self.time[None, :]
+        t1 = np.atleast_1d(time)[:, None]
+        t2 = self.time[None, :]
+        r = t1 - t2
+        if getattr(kernel, "requires_absolute_times", False):
+            return kernel(r, t1, t2)
         return kernel(r)
 
     def _u_to_fhatW(self, u):
@@ -577,7 +564,7 @@ class MeanFieldInference:
             mu, var = self._initMuVar(nodes, weights, jitters)
 
         if max_iter is None:
-            max_iter = 10000
+            max_iter = self.elbo_max_iter
 
         j2 = np.array(jitters) ** 2
         Kf = np.array([self._kernel_matrix(i, self.time) for i in nodes])
@@ -591,9 +578,6 @@ class MeanFieldInference:
         ELBO, *_ = self._calculate_elbo_terms(Kf, Kw, Lf, Lw, y, j2, mu, var)
         elboArray = np.array([ELBO])
         iterNumber = 0
-
-        if max_iter is None:
-            max_iter = self.elbo_max_iter
 
         while iterNumber < max_iter:
             # Optimize mu and var analytically
@@ -673,10 +657,9 @@ class MeanFieldInference:
         # Expected log-likelihood
         LogL = self._expectedLogLike(y, jitt2, sigmaF, muF, sigmaW, muW)
         # Evidence Lower Bound
-        ELBO = (LogL + LogP + Ent) / self.q
+        ELBO = LogL + LogP + Ent
         return ELBO, new_mu, new_var, sigmaF, sigmaW
 
-    # @partial(jax.jit, static_argnums=(0,))
     def _updateSigMu(self, Kf, Kw, Lf, Lw, y, jitt2, muF, varF, muW, varW):
         """
         Efficient closed-form updates fot variational parameters. This
@@ -821,7 +804,6 @@ class MeanFieldInference:
         # input('all good!')
         return sigma_f, mu_f, sigma_w, mu_w
 
-    @partial(jax.jit, static_argnums=(0,))
     def _expectedLogLike(self, y, jitt2, sigma_f, mu_f, sigma_w, mu_w):
         """
         Calculates the expected log-likelihood in mean-field inference,
@@ -850,7 +832,7 @@ class MeanFieldInference:
         # shape: p x N
         variance = jitt2[:, None] + self.yerr2
 
-        logl = -0.5 * jnp.sum(jnp.log(2 * jnp.pi * variance))
+        logl = -0.5 * np.sum(np.log(2 * np.pi * variance))
 
         if compare_results:  # pragma: no cover
             logl_og = 0
@@ -860,9 +842,9 @@ class MeanFieldInference:
             logl_og *= -0.5
             compare_results(logl, logl_og)
 
-        Ωnu = jnp.einsum("ijk,ij->ik", mu_w.T, mu_f[0].T).T
-        resid = self.y - Ωnu
-        term2 = -0.5 * jnp.sum(resid**2 / variance)
+        Ωnu = np.einsum("ijk,ij->ik", mu_w.T, mu_f[0].T).T
+        resid = y - Ωnu
+        term2 = -0.5 * np.sum(resid**2 / variance)
         logl += term2
 
         if compare_results:  # pragma: no cover
@@ -876,8 +858,8 @@ class MeanFieldInference:
             compare_results(term2, term2_og)
             logl_og += term2_og
 
-        sigma_f_diagonals = jnp.einsum("ijj->ij", sigma_f)
-        sigma_w_diagonals = jnp.einsum("ijkk->ijk", sigma_w)
+        sigma_f_diagonals = np.einsum("ijj->ij", sigma_f)
+        sigma_w_diagonals = np.einsum("ijkk->ijk", sigma_w)
 
         value = 0.0
         for i in range(self.p):
@@ -909,7 +891,6 @@ class MeanFieldInference:
 
         return logl
 
-    @partial(jax.jit, static_argnums=(0,))
     def _expectedLogPrior(self, Kf, Kw, Lf, Lw, sigma_f, mu_f, sigma_w, mu_w):
         """
         Calculates the expection of the log prior wrt q(f,w) in mean-field
@@ -946,14 +927,14 @@ class MeanFieldInference:
         second_term = (
             0.0  # calculation of the second term of eq.15 of Nguyen & Bonilla (2013)
         )
-        sumSigmaF = jnp.zeros_like(sigma_f[0])
+        sumSigmaF = np.zeros_like(sigma_f[0])
 
         for j in range(self.q):
             Lfj = Lf[j]
-            logKf = jnp.sum(jnp.log(jnp.diag(Lfj)))
+            logKf = np.sum(np.log(np.diag(Lfj)))
 
             mu_reshaped = mu_f[0, j, :]
-            muKmu = mu_reshaped.T @ cho_solve_jax((Lfj, True), mu_reshaped)
+            muKmu = mu_reshaped.T @ cho_solve((Lfj, True), mu_reshaped)
 
             if compare_results:  # pragma: no cover
                 muK = np.linalg.solve(Lfj, mu_f[:, j, :].reshape(self.N))
@@ -962,7 +943,7 @@ class MeanFieldInference:
 
             sumSigmaF = sumSigmaF + sigma_f[j]
 
-            trace = jnp.trace(cho_solve_jax((Lfj, True), sumSigmaF))
+            trace = np.trace(cho_solve((Lfj, True), sumSigmaF))
 
             if compare_results:  # pragma: no cover
                 trace_og = np.trace(np.linalg.solve(Kf[j], sumSigmaF))
@@ -971,10 +952,8 @@ class MeanFieldInference:
             first_term += -logKf - 0.5 * (muKmu + trace)
 
             for i in range(self.p):
-                muKmu = muW[j, i].T @ cho_solve_jax((Lw[j, i, :, :], True), muW[j, i])
-                trace = jnp.trace(
-                    cho_solve_jax((Lw[j, i, :, :], True), sigma_w[j, i, :, :])
-                )
+                muKmu = muW[j, i].T @ cho_solve((Lw[j, i, :, :], True), muW[j, i])
+                trace = np.trace(cho_solve((Lw[j, i, :, :], True), sigma_w[j, i, :, :]))
 
                 if compare_results:  # pragma: no cover
                     muK = np.linalg.solve(Lw[j, i, :, :], muW[j, i])
@@ -985,16 +964,15 @@ class MeanFieldInference:
                     compare_results(muKmu, muKmu_og)
                     compare_results(trace, trace_og)
 
-                second_term += -jnp.sum(jnp.log(jnp.diag(Lw[j, i, :, :]))) - 0.5 * (
+                second_term += -np.sum(np.log(np.diag(Lw[j, i, :, :]))) - 0.5 * (
                     muKmu + trace
                 )
 
-        const = -0.5 * self.N * self.q * (self.p + 1) * jnp.log(2 * jnp.pi)
+        const = -0.5 * self.N * self.q * (self.p + 1) * np.log(2 * np.pi)
         logp = first_term + second_term + const
 
         return logp
 
-    @partial(jax.jit, static_argnums=(0,))
     def _entropy(self, sigma_f, sigma_w):
         """
         Calculates the entropy in mean-field inference, corresponds to eq.14
@@ -1013,11 +991,11 @@ class MeanFieldInference:
         entropy = 0.0
         for j in range(self.q):
             L1 = _cholesky(sigma_f[j])[0]
-            entropy += jnp.sum(jnp.log(jnp.diag(L1)))
+            entropy += np.sum(np.log(np.diag(L1)))
             for i in range(self.p):
                 L2 = _cholesky(sigma_w[j, i, :, :])[0]
-                entropy += jnp.sum(jnp.log(jnp.diag(L2)))
-        const = 0.5 * self.q * (self.p + 1) * self.N * (1 + jnp.log(2 * jnp.pi))
+                entropy += np.sum(np.log(np.diag(L2)))
+        const = 0.5 * self.q * (self.p + 1) * self.N * (1 + np.log(2 * np.pi))
         return entropy + const
 
     def negative_elbo(self, parameters, max_iter=None):
@@ -1040,7 +1018,7 @@ class MeanFieldInference:
 
         spaces = 20 * " "
         print(
-            f"ELBO={elbo:7.2f} (took {1e3*(end-start):5.2f} ms){spaces}",
+            f"ELBO={elbo:7.2f} (took {1e3 * (end - start):5.2f} ms){spaces}",
             end="\r",
             flush=True,
         )
@@ -1112,6 +1090,9 @@ class MeanFieldInference:
             **kwargs : dict
                 Keyword arguments passed directly to emcee.EnsembleSampler
         """
+        from emcee import EnsembleSampler, backends
+        from emcee.utils import sample_ellipsoid
+
         msg = "GPRN components not set, use set_components"
         assert self._components_set, msg
 
@@ -1307,11 +1288,10 @@ class MeanFieldInference:
             predictives[:, p] += meanVal[p]
             for q in range(self.q):
                 predictives[:, p] += nPred[q] * wPredd[q, p]
-                predictivesVar[:, p] += (
-                    wPredd[q, p] * wPredd[q, p] * nVar[q]
-                    + wVarr[q, p] * (nVar[q] + nPred[q] * nPred[q])
-                    + jitt2[p]
-                )
+                predictivesVar[:, p] += wPredd[q, p] * wPredd[q, p] * nVar[q] + wVarr[
+                    q, p
+                ] * (nVar[q] + nPred[q] * nPred[q])
+            predictivesVar[:, p] += jitt2[p]
         wPred, wVar = np.array(wPred), np.array(wVar)
 
         if separate:
@@ -1333,7 +1313,7 @@ class MeanFieldInference:
         """
         if tstar is None:
             mi, ma = self.time.min(), self.time.max()
-            tptp = self.time.ptp()
+            tptp = np.ptp(self.time)
             tstar = np.linspace(mi - 0.2 * tptp, ma + 0.2 * tptp, nn)
 
         aa, vv, bb = self.predict_from_variational_parameters(
@@ -1342,21 +1322,15 @@ class MeanFieldInference:
         ss = np.sqrt(vv)
         return tstar, aa, ss, bb
 
-    plot_prediction = plot_prediction
+    def plot_prediction(self, *args, **kwargs):  # pragma: no cover
+        """Plot observations, predictions, residuals, nodes, and weights."""
+        from .plotting import plot_prediction
+
+        return plot_prediction(self, *args, **kwargs)
 
     def plot_structure(self):  # pragma: no cover
-        raise NotImplementedError
-        msg = "GPRN components not set, use set_components"
-        assert self._components_set, msg
-
-        import daft
-
-        pgm = daft.PGM()
-
-        # observed datasets as "plates"
-        pgm.add_plate([1.5, 0.2, 2, 3.2], label=r"exposure $i$", shift=-0.1)
-        pgm.add_plate([2, 0.5, 1, 1], label=r"pixel $j$", shift=-0.1)
-        pgm.render()
+        """Plot a graphical model structure (not currently implemented)."""
+        raise NotImplementedError("GPRN structure plotting is not implemented")
 
     ELBOcalc = calculate_elbo
     ELBOaux = _calculate_elbo_terms
