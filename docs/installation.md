@@ -1,40 +1,32 @@
+# Installation
 
+gpyrn supports Python 3.11–3.14.
 
-Installing `gpyrn` is simple, as it depends on standard Python packages.
+## Using pip
 
-### Using pip
+Install the numerical inference core from PyPI:
 
-The easiest way to install the latest version of `gpyrn` is using pip
-
-```
+```bash
 python -m pip install gpyrn
 ```
 
-### From source
+Install the plotting and MCMC dependencies when needed:
 
-An alternative installation method is to clone the GitHub repository and
-installing directly from source
-
+```bash
+python -m pip install "gpyrn[examples]"
 ```
-git clone https://github.com/iastro-pt/gpyrn.git
+
+## From source
+
+Development uses Poetry and the canonical repository is on GitHub:
+
+```bash
+git clone git@github.com:jdavidrcamacho/gpyrn.git
 cd gpyrn
-python -m pip install -e .
+poetry install --all-extras
+make check-all
 ```
 
-### Where to go from here
-
-Once the package is installed, fell free to explore the [getting
-started](/getting_started) guide or go through one of the available
-[examples](/examples/).
-
----
-
-!!! info "Continuous Integration"
-
-    The `gpyrn` package is built and tested under continuous integration, using 
-    GitHub actions.  If the badges below are green, the installation process 
-    should go smoothly. Any issues can be reported 
-    [here](https://github.com/iastro-pt/gpyrn/issues).
-
-    [![Install](https://github.com/iastro-pt/gpyrn/actions/workflows/install.yml/badge.svg)](https://github.com/iastro-pt/gpyrn/actions/workflows/install.yml)
-    [![Docs](https://github.com/iastro-pt/gpyrn/actions/workflows/docs.yml/badge.svg)](https://github.com/iastro-pt/gpyrn/actions/workflows/docs.yml)
+GitHub Actions checks formatting, linting, typing, tests on Python 3.11–3.14, and
+the built wheel and source distribution. Report problems in the
+[GitHub issue tracker](https://github.com/jdavidrcamacho/gpyrn/issues).

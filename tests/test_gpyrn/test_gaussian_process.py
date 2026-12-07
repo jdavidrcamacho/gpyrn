@@ -45,8 +45,8 @@ def test_new_kernel_rebuilds_single_sum_and_product_kernels():
         [4.0, 5.0, 6.0],
     )
     product = gp.new_kernel(
-        kernels.SquaredExponential(1.0, 2.0) * kernels.SquaredExponential(3.0, 4.0),
-        [5.0, 6.0, 7.0, 8.0],
+        kernels.SquaredExponential(1.0, 2.0) * kernels.Constant(3.0),
+        [5.0, 6.0, 7.0],
     )
 
     assert isinstance(single, kernels.SquaredExponential)
@@ -54,7 +54,15 @@ def test_new_kernel_rebuilds_single_sum_and_product_kernels():
     assert np.allclose(summed.k1.pars, [4.0, 5.0])
     assert np.allclose(summed.k2.pars, [6.0])
     assert np.allclose(product.k1.pars, [5.0, 6.0])
-    assert np.allclose(product.k2.pars, [7.0, 8.0])
+    assert isinstance(product.k2, kernels.Constant)
+    assert np.allclose(product.k2.pars, [7.0])
+
+
+def test_compound_kernel_parameter_update_reaches_children():
+    kernel = kernels.SquaredExponential(1.0, 2.0) + kernels.Constant(3.0)
+    kernel.set_parameters([4.0, 5.0, 6.0])
+    assert np.allclose(kernel.k1.pars, [4.0, 5.0])
+    assert np.allclose(kernel.k2.pars, [6.0])
 
 
 def test_prediction_returns_training_values_for_low_noise_identity_case():
@@ -73,3 +81,29 @@ def test_prediction_returns_training_values_for_low_noise_identity_case():
     assert variance.shape == time.shape
     assert np.allclose(mean, y, atol=1e-4)
     assert np.all(variance >= 0.0)
+
+
+def test_prediction_integrates_variational_covariance():
+    time = np.array([0.0, 0.7, 1.9])
+    prediction_time = np.array([0.2, 1.2])
+    mean = np.array([0.5, -0.2, 0.8])
+    variational_variance = np.array([0.1, 0.2, 0.3])
+    kernel = kernels.SquaredExponential(1.3, 0.9)
+    gp = GaussianProcess(time, mean)
+
+    predicted_mean, predicted_variance = gp.prediction(
+        kernel, prediction_time, mean, variational_variance
+    )
+
+    covariance = gp._kernel_matrix(kernel, time)
+    cross = gp._predict_kernel_matrix(kernel, prediction_time)
+    target = gp._kernel_matrix(kernel, prediction_time)
+    projection = np.linalg.solve(covariance, cross.T)
+    expected_mean = cross @ np.linalg.solve(covariance, mean)
+    expected_covariance = (
+        target
+        - cross @ projection
+        + projection.T @ np.diag(variational_variance) @ projection
+    )
+    assert np.allclose(predicted_mean, expected_mean)
+    assert np.allclose(predicted_variance, np.diag(expected_covariance))

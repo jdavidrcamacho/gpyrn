@@ -1,3 +1,5 @@
+# Getting started
+
 Using `gpyrn` should be simple if you are familiar with Python. Just import the
 package directly or each of the three sub-packages
 
@@ -14,7 +16,7 @@ independent GPs with mean zero; these mean functions will apply to the output
 datasets. The heavy-lifting is done by the mean-field approximation that is
 implemented in `variational`.
 
-As described in the [examples](/examples), the typical use will be to
+As described in the [examples](examples/index.md), the typical use is to
 instantiate a `variational.MeanFieldInference` object passing in the observed datasets, and
 then defining the GPRN components (nodes, weights, and means). So typically you
 would do something like
@@ -43,5 +45,6 @@ jitters = [...]
 gprn.set_components(nodes, weights, means, jitters)
 ```
 
-after which you can calculate `gprn.ELBO` or optimize the parameters with
+after which you can calculate the evidence lower bound with
+`gprn.calculate_elbo()` or optimize the kernel parameters with
 `gprn.optimize()`.

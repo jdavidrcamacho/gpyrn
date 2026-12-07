@@ -1,17 +1,10 @@
-<img align="left" width="250" height="250" src="https://i.imgur.com/8jqfpoz.png"> 
+# Examples
 
-A small collection of examples on how to use our package. 
+- `one_dataset.py` fits a single-node, single-output GPRN.
+- `two_datasets.py` shares one latent node across two outputs.
+- `two_nodes_two_datasets.py` demonstrates two nodes and two outputs.
+- `mcmc_one_dataset.py` is the longer posterior-sampling example and is not
+  run by CI.
 
-<br/>
-
-These are the scripts used to created the examples in the [wiki page](https://github.com/jdavidrcamacho/gpyrn/wiki).
-
-<br/>
-<br/>
-<br/>
-<br/>
-<br/>
-<br/>
-<br/>
-
-***
+Run the short, deterministic examples with `make run-examples`. Generated
+figures are written under the Git-ignored `examples/output/` directory.

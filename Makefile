@@ -1,39 +1,60 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help
+.PHONY: help install check-format fix-format check-lint check-type \
+	check-docstring check-static fix-static run-tests run-examples \
+	build-docs check-docs build-package check-package check-all clean
+
+PYTHON_FILES := src/gpyrn tests examples
+
 help:
-		@echo "Please use 'make <target>' where <target> is one of:"
-		@echo ""
-		@echo " format-check            runs the formatting tools, only checking for errors"
-		@echo " format-fix              runs the formatting tools, fixing errors where possible"
-		@echo " lint-check              runs the linting tools, only checking for errors"
-		@echo " type-check              runs the static type checker, only checking for errors"
-		@echo " unit-test               runs the unit tests"
-		@echo " docstring-check         runs the docstring checker"
-		@echo ""
+	@echo "Available targets: install, check-static, fix-static, run-tests,"
+	@echo "run-examples, build-docs, check-docs, check-package, check-all, clean"
 
-.PHONY: format-check
-format-check:
-	black --check src/gpyrn/ examples/ tests/
-	isort --check-only src/gpyrn/ examples/ tests/
+install:
+	poetry install --all-extras
 
-.PHONY: format-fix
-format-fix:
-	black src/gpyrn/ examples/ tests/
-	isort src/gpyrn/ examples/ tests/
+check-format:
+	poetry run ruff format --check $(PYTHON_FILES)
 
-.PHONY: lint-check
-lint-check:
-	flake8 --statistics src/gpyrn/ examples/ tests/
+fix-format:
+	poetry run ruff format $(PYTHON_FILES)
 
-.PHONY: type-check
-type-check:
-	mypy src/gpyrn/ tests/
+check-lint:
+	poetry run ruff check $(PYTHON_FILES)
 
-.PHONY: unit-test
-unit-test:
-	pytest --cov-report term-missing --cov=gpyrn -vv
+check-type:
+	poetry run mypy src/gpyrn tests
 
-.PHONY: docstring-check
-docstring-check:
-	pydocstyle src/gpyrn/
+check-docstring:
+	poetry run pydocstyle --select=D100,D104 src/gpyrn
+
+check-static: check-format check-lint check-type check-docstring
+
+fix-static:
+	poetry run ruff check --fix $(PYTHON_FILES)
+	$(MAKE) fix-format
+
+run-tests:
+	poetry run pytest --cov=gpyrn --cov-report=term-missing
+
+run-examples:
+	MPLBACKEND=Agg poetry run python examples/one_dataset.py
+	MPLBACKEND=Agg poetry run python examples/two_datasets.py
+	MPLBACKEND=Agg poetry run python examples/two_nodes_two_datasets.py
+
+build-docs:
+	poetry run sphinx-build -b html docs docs/_build/html
+
+check-docs:
+	poetry run sphinx-build -W --keep-going -b html docs docs/_build/html
+
+build-package:
+	poetry build
+
+check-package: build-package
+	poetry run twine check dist/*
+
+check-all: check-static run-tests check-docs check-package
+
+clean:
+	rm -rf build dist .coverage .mypy_cache .pytest_cache .ruff_cache

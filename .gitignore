@@ -104,6 +104,8 @@ celerybeat.pid
 # Environments
 .env
 .venv
+examples/output/
+gprn.h5
 env/
 venv/
 ENV/

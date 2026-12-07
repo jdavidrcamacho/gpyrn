@@ -60,10 +60,10 @@ def test_create_mean_field_inference_rejects_missing_odd_or_mismatched_outputs()
     with pytest.raises(TypeError):
         MeanFieldInference(1)
 
-    with pytest.raises(AssertionError, match="should be even"):
+    with pytest.raises(ValueError, match="should be even"):
         MeanFieldInference(1, time, y)
 
-    with pytest.raises(AssertionError, match="same dimensions"):
+    with pytest.raises(ValueError, match="same dimensions"):
         MeanFieldInference(1, time, y, yerr, np.ones(4), np.ones(4))
 
 
@@ -81,6 +81,35 @@ def test_set_components_accepts_singletons_and_normalizes_jitters(single_output_
     assert model.means == [mean]
     assert np.allclose(model.jitters, [0.05])
     assert model.n_parameters == 6
+
+
+def test_set_components_converts_numeric_mean_and_rejects_negative_jitter(
+    single_output_data,
+):
+    time, y, yerr = single_output_data
+    model = MeanFieldInference(1, time, y, yerr)
+    node = kernels.SquaredExponential(1.0, 2.0)
+    weight = kernels.SquaredExponential(0.5, 1.5)
+
+    model.set_components(node, weight, 2.5, 0.05)
+    assert isinstance(model.means[0], mean_functions.Constant)
+    assert np.allclose(model.means[0](time), 2.5)
+
+    with pytest.raises(ValueError, match="non-negative"):
+        model.set_components(node, weight, 2.5, -0.1)
+
+
+def test_get_parameters_accepts_explicit_unconfigured_components(single_output_data):
+    time, y, yerr = single_output_data
+    model = MeanFieldInference(1, time, y, yerr)
+    parameters = model.get_parameters(
+        nodes=[kernels.SquaredExponential(1.0, 2.0)],
+        weights=[kernels.Constant(3.0)],
+        means=[mean_functions.Constant(4.0)],
+        jitters=[0.5],
+        include_frozen=True,
+    )
+    assert np.allclose(parameters, [1.0, 2.0, 3.0, 4.0, 0.5])
 
 
 @pytest.mark.parametrize(
@@ -215,3 +244,30 @@ def test_calculate_elbo_and_prediction_return_finite_values(
     assert prediction_variance.shape == (2, 1)
     assert np.all(np.isfinite(prediction))
     assert np.all(prediction_variance > 0.0)
+
+
+def test_predictive_jitter_is_added_once_per_output_not_once_per_node():
+    time = np.array([0.0, 1.0, 2.0])
+    data = np.zeros(3)
+    error = np.full(3, 0.1)
+    model = MeanFieldInference(2, time, data, error)
+    nodes = [kernels.SquaredExponential(1.0, 1.0)] * 2
+    weights = [kernels.SquaredExponential(1.0, 1.0)] * 2
+    means = [mean_functions.Constant(0.0)]
+    model.set_components(nodes, weights, means, [0.3])
+    mu = np.zeros((model.d, 1))
+    var = np.full((model.d, 1), 0.2)
+
+    _, with_jitter = model.predict_from_variational_parameters(
+        tstar=time, mu=mu, var=var
+    )
+    _, without_jitter = model.predict_from_variational_parameters(
+        nodes=nodes,
+        weights=weights,
+        means=means,
+        jitters=[0.0],
+        tstar=time,
+        mu=mu,
+        var=var,
+    )
+    assert np.allclose(with_jitter - without_jitter, 0.3**2)

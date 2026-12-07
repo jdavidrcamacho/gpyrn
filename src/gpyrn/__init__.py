@@ -1,9 +1,13 @@
 """Gaussian process regression networks for exoplanet detection."""
 
-__version__ = "2.0.0"
+from importlib.metadata import version
 
-from .kernels import QuasiPeriodic, SquaredExponential
-from .means import Constant, Linear
-from .variational import MeanFieldInference
+__version__ = version("gpyrn")
+
+from .kernels import QuasiPeriodic as QuasiPeriodic
+from .kernels import SquaredExponential as SquaredExponential
+from .means import Constant as Constant
+from .means import Linear as Linear
+from .variational import MeanFieldInference as MeanFieldInference
 
 inference = MeanFieldInference

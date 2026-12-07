@@ -60,5 +60,16 @@ def test_multi_constant_applies_offsets_by_observation_id_and_prediction_bins():
     assert np.allclose(mean(time), [15.0, 15.0, 10.0, 10.0])
     assert np.allclose(mean(np.array([0.5, 10.5])), [15.0, 10.0])
 
-    with pytest.raises(AssertionError, match="wrong number of parameters"):
+    with pytest.raises(ValueError, match="wrong number of parameters"):
         means.MultiConstant(offsets=np.array([1.0]), obsid=obsid, time=time)
+
+
+def test_mean_parameter_validation_and_exact_product_update():
+    product = means.Constant(2.0) * means.Linear(3.0, 4.0)
+    assert product.set_parameters([5.0, 6.0, 7.0]) is None
+    assert np.allclose(product.m1.pars, [5.0])
+    assert np.allclose(product.m2.pars, [6.0, 7.0])
+    assert "*" in repr(product)
+
+    with pytest.raises(ValueError, match="too few parameters"):
+        product.set_parameters([1.0])

@@ -17,7 +17,7 @@ def compute_perrakis_estimate(
     lnpriorargs=(),
     densityestimation="histogram",
     errorestimation=False,
-    **kwargs
+    **kwargs,
 ):
     """Compute the Perrakis estimate of the Bayesian evidence.
 
@@ -116,7 +116,7 @@ def _estimate_error(
     lnpriorfunc,
     nsamples=300,
     densityestimation="histogram",
-    **kwargs
+    **kwargs,
 ):
     """Estimate evidence uncertainty from reshuffled marginal samples."""
     print("Estimating evidence error...")
@@ -328,11 +328,9 @@ def compute_chib_jeliazkov_estimate(
             try:
                 att = getattr(qprob, method)
             except AttributeError:
-                raise AttributeError(
-                    "qprob does not have method " "'{}'".format(method)
-                )
+                raise AttributeError("qprob does not have method '{}'".format(method))
             if not callable(att):
-                raise TypeError("{} method of qprob is not " "callable".format(method))
+                raise TypeError("{} method of qprob is not callable".format(method))
     # Compute proposal density in posterior sample
     q_post = qprob.pdf(posterior_sample)
     # If likelihood over posterior sample is not given, compute it

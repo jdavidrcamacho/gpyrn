@@ -1,17 +1,17 @@
-import matplotlib.pylab as plt
-import numpy as np
-
-plt.close("all")
-plt.rcParams["figure.figsize"] = [8, 4]
 from multiprocessing import Pool
 
 import corner
 import emcee
+import matplotlib.pylab as plt
+import numpy as np
 from scipy import stats
 
 from gpyrn import kernels
 from gpyrn import means as mean_functions
 from gpyrn import variational
+
+plt.close("all")
+plt.rcParams["figure.figsize"] = [8, 4]
 
 time = np.linspace(0, 100, 25)
 y1 = 20 * np.sin(2 * np.pi * time / 31)
