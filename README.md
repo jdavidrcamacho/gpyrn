@@ -81,10 +81,7 @@ prediction, variance = model.predict_from_variational_parameters(
 
 Jitters and measurement uncertainties are standard deviations and are squared
 inside the likelihood. Predictive output variance contains the uncertainty of
-the latent nodes and weights plus one jitter term per output. See the
-[documentation](https://jdavidrcamacho.github.io/gpyrn/)
-for model details and more
-examples.
+the latent nodes and weights plus one jitter term per output. 
 
 ---
 ## Development
