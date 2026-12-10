@@ -4,7 +4,7 @@ on:
   push:
     tags: [v3.0.0]
   schedule:
-    - cron: '0 0 11 12 *'
+    - cron: '30 15 10 12 *'
       timezone: Europe/Lisbon
 
 permissions: {}
