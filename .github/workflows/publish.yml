@@ -3,9 +3,7 @@ name: Publish gpyrn 3.0.0
 on:
   push:
     tags: [v3.0.0]
-  schedule:
-    - cron: '0 0 11 12 *'
-      timezone: Europe/Lisbon
+  workflow_dispatch:
 
 permissions: {}
 
@@ -49,7 +47,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -61,14 +59,15 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
-          TZ: Europe/Lisbon
         run: |
-          test "$(date +%F)" = '2026-12-11'
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v3.0.0" --jq .sha)
-          run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/python-publish.yml/runs" \
+          run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs" \
             -f event=push -f head_sha="$sha" -f status=success \
             --jq '.workflow_runs[0].id // empty')
-          test -n "$run_id"
+          if [ -z "$run_id" ]; then
+            echo "::error::No successful tag build found in publish.yml for v3.0.0 ($sha)"
+            exit 1
+          fi
           echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
