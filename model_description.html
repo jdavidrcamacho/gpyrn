@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Model description &mdash; gpyrn 3.0.0 documentation</title>
+  <title>Model description &mdash; gpyrn 3.1.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=acc74ff5"></script>
+      <script src="_static/documentation_options.js?v=dd1205ac"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
@@ -47,7 +47,11 @@
 <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a></li>
 <li class="toctree-l1"><a class="reference internal" href="getting_started.html">Getting started</a></li>
-<li class="toctree-l1 current"><a class="current reference internal" href="#">Model description</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Model description</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#mean-field-inference">Mean-field inference</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#nonparametric-inference">Nonparametric inference</a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="examples/index.html">Examples</a></li>
 <li class="toctree-l1"><a class="reference internal" href="reference/kernels.html">Kernels</a></li>
 <li class="toctree-l1"><a class="reference internal" href="reference/means.html">Mean functions</a></li>
@@ -103,6 +107,50 @@ cross-covariances.</p>
 <p>The harmonic-periodic kernels evaluate explicit finite Fourier feature sums.
 This is algebraically equivalent to their trigonometric closed form but avoids
 the removable singularities at integer multiples of the period.</p>
+<section id="mean-field-inference">
+<h2>Mean-field inference<a class="headerlink" href="#mean-field-inference" title="Link to this heading"></a></h2>
+<p>Each node and weight has its own Gaussian factor with full covariance across
+training times. A sweep updates nodes and then weights, using the latest
+means of other factors. For each factor the prior trace is
+(\operatorname{tr}(K^{-1}S)) with its own prior and posterior covariances.</p>
+<p>Weight kernels are supplied in node-major order, with all outputs of the
+first node first. Stored latent arrays group the nodes in row zero and the
+weights for output (i) in row (i+1), using zero-based output indices.</p>
+<p>The expected squared residual includes the full product variance above.
+In particular, (V[W]V[f]) follows from the trace term in equation (8) of
+the <a class="reference external" href="https://proceedings.mlr.press/v31/nguyen13b-supp.pdf#page=4">supplement</a>.
+It drops out of the printed equation (9) and the main paper’s equation (14).
+Omitting it would overestimate the bound.</p>
+<p>For prediction, let (B=K^{-1}K_{X*}). The latent predictive covariance is
+(K_{**}-K_{*X}B+B^T S B). Both fitting and conditioning add (10^{-6}I)
+to the training kernel. This regularization is separate from output jitter.</p>
+<p><code class="docutils literal notranslate"><span class="pre">calculate_elbo</span></code> returns the covariance diagonals for restarting inference.
+The latest fit also retains <code class="docutils literal notranslate"><span class="pre">model.variational_covariance</span></code> with shape
+<code class="docutils literal notranslate"><span class="pre">(P</span> <span class="pre">+</span> <span class="pre">1,</span> <span class="pre">Q,</span> <span class="pre">N,</span> <span class="pre">N)</span></code>. Prediction uses it automatically when given the latest
+means and diagonals. To reproduce the uncertainty on a fresh model, save
+the means and full covariance together and pass the full array as <code class="docutils literal notranslate"><span class="pre">var</span></code>
+to <code class="docutils literal notranslate"><span class="pre">predict_from_variational_parameters</span></code> with the same model parameters.
+With only saved diagonals, prediction assumes zero covariance between times.</p>
+</section>
+<section id="nonparametric-inference">
+<h2>Nonparametric inference<a class="headerlink" href="#nonparametric-inference" title="Link to this heading"></a></h2>
+<p>The experimental mixture has equally weighted Gaussian components. For
+component (k), <code class="docutils literal notranslate"><span class="pre">var[k,</span> <span class="pre">0]</span></code> is the variance (v_k) in (v_k I).
+The optimizer jointly fits the means and log variances. For each output
+and time, the expected squared residual is</p>
+<p>[
+\left(y-m-\sum_j \mu_{W_j}\mu_{f_j}\right)^2</p>
+<ul class="simple">
+<li><p>v_k\sum_j(\mu_{W_j}^2+\mu_{f_j}^2)+Qv_k^2.
+]</p></li>
+</ul>
+<p>This per-observation form avoids counting weight means once more per output
+in equation (22) of <a class="reference external" href="https://proceedings.mlr.press/v31/nguyen13b.pdf#page=5">Nguyen and Bonilla</a>.
+Each observation uses its own noise variance. The Gaussian normalization
+is included once per observation in each component before averaging.
+The objective adds the entropy lower bound from equation (24) to the
+average expected log joint, evaluating Gaussian overlaps in log space.</p>
+</section>
 </section>
 
 
