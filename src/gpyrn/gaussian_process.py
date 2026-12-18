@@ -6,6 +6,12 @@ from scipy.linalg import cho_factor, cho_solve
 from . import kernels
 
 
+def training_covariance(kernel, time):
+    """Use the same regularized training prior for fitting and conditioning."""
+    t1, t2 = time[:, None], time[None, :]
+    return kernels._evaluate(kernel, t1 - t2, t1, t2) + 1e-6 * np.eye(time.size)
+
+
 class GaussianProcess:
     """Gaussian-process predictor for one latent component.
 
@@ -42,12 +48,9 @@ class GaussianProcess:
 
     def _predict_kernel_matrix(self, kernel, time):
         """Build prediction-to-training cross-covariances."""
-        t1 = time[:, None]
-        t2 = self.time[None, :]
-        r = t1 - t2
-        if getattr(kernel, "requires_absolute_times", False):
-            return kernel(r, t1, t2)
-        return kernel(r)
+        return kernels._cross_covariance(
+            kernel, np.atleast_1d(time)[:, None], self.time[None, :]
+        )
 
     def new_kernel(self, kernel, new_pars):
         """Create a copy of a kernel with updated parameters.
@@ -92,12 +95,12 @@ class GaussianProcess:
             kernel: Covariance function.
             time: Prediction times.
             m: Variational mean values at the training times.
-            v: Variational variance values at the training times.
+            v: Variational variance vector or full training covariance.
 
         Returns:
             Predictive mean and variance vectors.
         """
-        cov = self._kernel_matrix(kernel, self.time)
+        cov = training_covariance(kernel, self.time)
         factor = cho_factor(cov)
         alpha = cho_solve(factor, m)
         # Kstar
@@ -106,13 +109,9 @@ class GaussianProcess:
         Kstarstar = self._kernel_matrix(kernel, time)
         y_mean = Kstar @ alpha
         projected = cho_solve(factor, Kstar.T)
-        conditional_cov = Kstarstar - Kstar @ projected
-        variational_projection = Kstar @ cho_solve(
-            factor, np.diag(np.asarray(v)) @ projected
-        )
-        y_cov = conditional_cov + variational_projection
-        y_cov = 0.5 * (y_cov + y_cov.T)
-        y_var = np.diag(y_cov)  # variance
+        v = np.asarray(v)
+        correction = v[:, None] * projected if v.ndim == 1 else v @ projected
+        y_var = np.diag(Kstarstar) + np.sum(projected * (correction - Kstar.T), axis=0)
         return y_mean, y_var
 
 

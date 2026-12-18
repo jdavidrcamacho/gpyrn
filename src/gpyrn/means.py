@@ -14,6 +14,27 @@ __all__ = [
 ]
 
 
+def _output_means(means, outputs, training_time, time=None):
+    """Evaluate means with linear terms centered on the training grid."""
+    if time is None:
+        time = training_time
+
+    def evaluate(mean):
+        if isinstance(mean, Linear):
+            return mean._centered(time, training_time.mean())
+        if isinstance(mean, Sum):
+            return evaluate(mean.m1) + evaluate(mean.m2)
+        if isinstance(mean, Product):
+            return evaluate(mean.m1) * evaluate(mean.m2)
+        return mean(time)
+
+    values = np.zeros((outputs, time.size), dtype=float)
+    for i, mean in enumerate(means):
+        if mean is not None:
+            values[i] = evaluate(mean)
+    return values.ravel()
+
+
 class MeanFunction:
     """Base class for deterministic mean functions."""
 
@@ -221,7 +242,9 @@ class Linear(MeanFunction):
 
     @_array_input
     def __call__(self, t):
-        tmean = t.mean()
+        return self._centered(t, t.mean())
+
+    def _centered(self, t, tmean):
         return self.pars[0] * (t - tmean) + self.pars[1]
 
 

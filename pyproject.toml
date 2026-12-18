@@ -1,6 +1,6 @@
 [project]
 name = "gpyrn"
-version = "3.0.0"
+version = "3.1.0"
 description = "Gaussian process regression networks for exoplanet detection"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -35,7 +35,6 @@ examples = [
 ]
 
 [project.urls]
-Documentation = "https://jdavidrcamacho.github.io/gpyrn/"
 Repository = "https://github.com/jdavidrcamacho/gpyrn"
 Issues = "https://github.com/jdavidrcamacho/gpyrn/issues"
 

@@ -71,7 +71,7 @@ class MeanFieldInference:
         self._components_set = False
         self._frozen_mask = np.array([])
         self._mu, self._var = None, None
-        self._mu_var_iters = 0
+        self.variational_covariance = None
         self.update_muvar_after = 50
         self.elbo_max_iter = 5000
 
@@ -131,6 +131,8 @@ class MeanFieldInference:
         if np.any(self.jitters < 0):
             raise ValueError("jitters must be non-negative")
         self._components_set = True
+        if self._frozen_mask.size != self.n_parameters:
+            self._frozen_mask = np.zeros(self.n_parameters, dtype=bool)
 
     def get_parameters(
         self, nodes=None, weights=None, means=None, jitters=None, include_frozen=False
@@ -344,24 +346,7 @@ class MeanFieldInference:
             m: array
                 Mean function evaluated at `time` or `self.time`
         """
-        if time is None:
-            N = self.time.size
-            m = np.zeros_like(self.tt)
-            for i, meanfun in enumerate(means):
-                if meanfun is None:
-                    continue
-                else:
-                    m[i * N : (i + 1) * N] = meanfun(self.time)
-        else:
-            N = time.size
-            tt = np.tile(time, self.p)
-            m = np.zeros_like(tt)
-            for i, meanfun in enumerate(means):
-                if meanfun is None:
-                    continue
-                else:
-                    m[i * N : (i + 1) * N] = meanfun(time)
-        return m
+        return mean_functions._output_means(means, self.p, self.time, time)
 
     def _kernel_matrix(self, kernel, time=None):
         """Evaluate a kernel on input times.
@@ -373,15 +358,7 @@ class MeanFieldInference:
         Returns:
             Covariance matrix with a small diagonal nugget.
         """
-        t1 = time[:, None]
-        t2 = time[None, :]
-        r = t1 - t2
-        if getattr(kernel, "requires_absolute_times", False):
-            K = kernel(r, t1, t2)
-        else:
-            K = kernel(r)
-        K = K + 1e-6 * np.eye(time.size)
-        return K
+        return gaussian_process.training_covariance(kernel, time)
 
     def _tiny_nugget_kernel_matrix(self, kernel, time=None):
         """Evaluate a kernel with the smallest prediction-time nugget.
@@ -413,12 +390,9 @@ class MeanFieldInference:
         Returns:
             Cross-covariance matrix.
         """
-        t1 = np.atleast_1d(time)[:, None]
-        t2 = self.time[None, :]
-        r = t1 - t2
-        if getattr(kernel, "requires_absolute_times", False):
-            return kernel(r, t1, t2)
-        return kernel(r)
+        return kernels._cross_covariance(
+            kernel, np.atleast_1d(time)[:, None], self.time[None, :]
+        )
 
     def _u_to_fhatW(self, u):
         """Split concatenated latent values into node and weight arrays.
@@ -434,21 +408,19 @@ class MeanFieldInference:
         return f, w
 
     def _initMuVar(self, nodes, weights, jitter):
-        a1 = [n.pars[0] for n in nodes]
-        a2 = [w.pars[0] for w in weights]
-        mean1, mean2 = [], []
-        var1, var2 = [], []
-        for _, n in enumerate(a1):
-            m = [np.sqrt(np.abs(j) * n / i) * np.sign(j) for i, j in zip(a2, self.y)]
-            mean1.append(np.mean(m, axis=0))
-            mean2.append([np.sqrt(np.abs(j) * i / n) for i, j in zip(a2, self.y)])
-
-            var1.append([np.mean(jitter) * np.ones_like(self.time)])
-            var2.append([jitt * np.ones_like(self.time) for jitt in jitter])
-
-        mu = np.concatenate((mean1, mean2), axis=None)
-        var = np.concatenate((var1, var2), axis=None)
-        return mu, var
+        # Kernel lists are node-major, latent weight arrays are output-major.
+        nodes_amp = np.array([n.pars[0] for n in nodes])
+        weights_amp = np.array([w.pars[0] for w in weights]).reshape(self.q, self.p)
+        ratio = (
+            np.maximum(np.abs(nodes_amp[:, None]), 1e-12)
+            / np.maximum(np.abs(weights_amp), 1e-12)
+        ).T[:, :, None]
+        data = self.y[:, None, :] / self.q
+        f = np.mean(np.sign(data) * np.sqrt(np.abs(data) * ratio), axis=0)
+        w = np.sqrt(np.abs(data) / ratio)
+        mu = np.concatenate((f[None], w))
+        var = np.broadcast_to(np.r_[np.mean(jitter), jitter][:, None, None], mu.shape)
+        return mu.ravel(), var.ravel().copy()
 
     def _randomMuVar(self):
         mu = np.random.randn(self.d, 1)
@@ -470,16 +442,19 @@ class MeanFieldInference:
         mean = np.zeros_like(time)
         K = self._tiny_nugget_kernel_matrix(kernel, time)
         normal = multivariate_normal(mean, K, allow_singular=True).rvs()
-        return normal
+        return np.atleast_1d(normal)
 
-    def sample(self, time=None):  # pragma: no cover
-        nodes, weights, means, jitters = self._get_components()
-        node_samples = np.array([self._sample_from_kernel(node) for node in nodes])
-        weight_samples = np.array(
-            [self._sample_from_kernel(weight) for weight in weights]
+    def sample(self, time=None):
+        """Draw node and weight priors at the requested or training times."""
+        if time is not None:
+            time = np.atleast_1d(time)
+        nodes, weights, _, _ = self._get_components()
+        node_samples = np.array(
+            [self._sample_from_kernel(node, time) for node in nodes]
         )
-        print(node_samples.shape)
-        print(weight_samples.shape)
+        weight_samples = np.array(
+            [self._sample_from_kernel(weight, time) for weight in weights]
+        )
         return node_samples, weight_samples
 
     def _get_components(self, nodes=None, weights=None, means=None, jitters=None):
@@ -530,12 +505,14 @@ class MeanFieldInference:
                 Variational variances or 'init', 'random', or 'previous'
 
         Returns:
-            ELBO: array
-                Value of the ELBO per iteration
+            ELBO: float
+                Value of the ELBO after the final sweep
             mu: array
                 Optimized variational means
             var: array
-                Optimized variational variance (diagonal of sigma)
+                Diagonals of the fitted blocks in variational_covariance.
+            iteration: int
+                Number of completed coordinate sweeps.
         """
         # deal with inputs or get attributes
         nodes, weights, means, jitters = self._get_components(
@@ -546,22 +523,21 @@ class MeanFieldInference:
         if mu is None or var is None:
             mu = var = "init"
 
-        if mu == "previous" or var == "previous":
-            # should_update = self._mu_var_iters > self.update_muvar_after
-            # if should_update:
-            # mu, var = self._randomMuVar()
-            # self._mu_var_iters = 0
-            if self._mu is not None:
+        if isinstance(mu, str) or isinstance(var, str):
+            if not isinstance(mu, str) or not isinstance(var, str) or mu != var:
+                raise ValueError("Provide two arrays or matching initialization modes")
+            if mu == "previous" and self._mu is not None:
                 mu, var = self._mu, self._var
-                # self._mu_var_iters += 1
-            else:
+            elif mu == "random":
+                mu, var = self._randomMuVar()
+            elif mu in ("init", "previous"):
                 mu, var = self._initMuVar(nodes, weights, jitters)
-
-        elif mu == "random" and var == "random":
-            mu, var = self._randomMuVar()
-
-        elif mu == "init" and var == "init":
-            mu, var = self._initMuVar(nodes, weights, jitters)
+            else:
+                raise ValueError(f"Unknown initialization mode: {mu}")
+        else:
+            mu, var = np.asarray(mu, dtype=float), np.asarray(var, dtype=float)
+            if mu.size != self.d or var.size != self.d:
+                raise ValueError(f"mu and var must each have {self.d} values")
 
         if max_iter is None:
             max_iter = self.elbo_max_iter
@@ -574,29 +550,26 @@ class MeanFieldInference:
         y = np.concatenate(self.y) - self._mean(means)
         y = np.array(np.array_split(y, self.p))
 
-        # To add new elbo values inside
-        ELBO, *_ = self._calculate_elbo_terms(Kf, Kw, Lf, Lw, y, j2, mu, var)
-        elboArray = np.array([ELBO])
-        iterNumber = 0
-
-        while iterNumber < max_iter:
-            # Optimize mu and var analytically
-            ELBO, mu, var, _, _ = self._calculate_elbo_terms(
+        if max_iter < 1:
+            raise ValueError("max_iter must be positive")
+        if np.any(j2[:, None] + self.yerr2 <= 0):
+            raise ValueError("Each observation needs positive total noise variance")
+        history = []
+        for iteration in range(1, max_iter + 1):
+            elbo, mu, var, sigma_f, sigma_w = self._calculate_elbo_terms(
                 Kf, Kw, Lf, Lw, y, j2, mu, var
             )
-            elboArray = np.append(elboArray, ELBO)
-            iterNumber += 1
-            # Stoping criteria:
-            if iterNumber > 3:
-                means = np.mean(elboArray[-3:])
-                criteria = np.abs(np.std(elboArray[-3:]) / means)
-                if criteria < 1e-3 and criteria != 0:
-                    self._mu = mu
-                    self._var = var
-                    return ELBO, mu, var, iterNumber
+            history.append(elbo)
+            if iteration > 3 and np.std(history[-3:]) < 1e-3 * max(
+                1.0, abs(np.mean(history[-3:]))
+            ):
+                break
 
-        print("\nMax iterations reached")
-        return ELBO, mu, var, iterNumber
+        self._mu, self._var = mu.copy(), var.copy()
+        self.variational_covariance = np.concatenate(
+            (sigma_f[None], sigma_w.swapaxes(0, 1))
+        )
+        return elbo, mu, var, iteration
 
     def _calculate_elbo_terms(self, Kf, Kw, Lf, Lw, y, jitt2, mu, var):
         """
@@ -662,8 +635,8 @@ class MeanFieldInference:
 
     def _updateSigMu(self, Kf, Kw, Lf, Lw, y, jitt2, muF, varF, muW, varW):
         """
-        Efficient closed-form updates fot variational parameters. This
-        corresponds to eqs. 16, 17, 18, and 19 of Nguyen & Bonilla (2013)
+        Efficient closed-form updates for variational parameters. This
+        corresponds to eqs. 17–20 of Nguyen & Bonilla (2013)
 
         Args:
             Kf: array
@@ -694,114 +667,36 @@ class MeanFieldInference:
                 Updated variational mean of each weight
         """
 
-        compare_results = False
+        # (K^-1 + D)^-1 = L (I + L.T D L)^-1 L.T, including zero D.
+        def covariance(L, precision):
+            A = np.eye(self.N) + L.T @ (precision[:, None] * L)
+            B = np.linalg.solve(np.linalg.cholesky(A), L.T)
+            return B.T @ B
 
-        Kw = Kw.reshape(self.q, self.p, self.N, self.N)
         Lw = Lw.reshape(self.q, self.p, self.N, self.N)
-        muF = np.squeeze(muF)
-
-        # creation of Sigma_fj and mu_fj
-
-        sigma_f = np.empty((self.q, self.N, self.N))
-        mu_f = np.empty((self.q, self.N))
-
-        # shape: p x N
+        mu_f = muF.reshape(self.q, self.N).copy()
+        mu_w = muW.copy()
+        sigma_f = np.empty_like(Lf)
+        sigma_w = np.empty_like(Lw)
         variance = jitt2[:, None] + self.yerr2
-
-        # muW  shape: p x q x N
-        # varW shape: p x q x N
-        # sum is over p, need to replicate variance over q axis
-        # ? precomputed for all nodes j (eq 20)
-        diagonal_vector = np.sum((muW * muW + varW) / variance[:, None, :], axis=0)
+        residual = y - np.sum(mu_w * mu_f, axis=1)
+        # Each coordinate sees all earlier updates in the same sweep.
+        for j in range(self.q):
+            w = mu_w[:, j]
+            residual += w * mu_f[j]
+            precision = np.sum((w**2 + varW[:, j]) / variance, axis=0)
+            sigma_f[j] = covariance(Lf[j], precision)
+            mu_f[j] = sigma_f[j] @ np.sum(residual * w / variance, axis=0)
+            residual -= w * mu_f[j]
 
         for j in range(self.q):
-            # Woodbury matrix identity
-            sigma_f[j] = Kf[j] - Kf[j] @ np.linalg.solve(
-                np.diag((1 / diagonal_vector[j])) + Kf[j], Kf[j]
-            )
-
-            residuals = y - np.sum(np.delete(muW * muF, j, axis=1), axis=1)
-            # residuals shape: p x N --> p x q x N
-            pred = np.sum(residuals * muW[:, j, :] / variance, axis=0)
-            mu_f[j] = sigma_f[j] @ pred
-
-        if compare_results:  # pragma: no cover
-            sigma_f_og, mu_f_og = [], []
-            for j in range(self.q):
-                diagFj, auxCalc = 0, 0
-                for i in range(self.p):
-                    diagFj = diagFj + (muW[i, j, :] * muW[i, j, :] + varW[i, j, :]) / (
-                        jitt2[i] + self.yerr2[i, :]
-                    )
-                    sumNj = np.zeros(self.N)
-                    for k in range(self.q):
-                        if k != j:
-                            sumNj += muW[i, k, :] * muF[k, :].reshape(self.N)
-                    auxCalc = auxCalc + ((y[i, :] - sumNj) * muW[i, j, :]) / (
-                        jitt2[i] + self.yerr2[i, :]
-                    )
-                    # R = y[i, :] - sumNj
-                    # print(R)
-                    # print(RR[j][i])
-                    # input()
-
-                compare_results(diagFj, diagonal_vector[j])
-                CovF = np.diag(1 / diagFj) + Kf[j]
-                sigF = Kf[j] - Kf[j] @ np.linalg.solve(CovF, Kf[j])
-
-                # print(auxCalc)
-                # input()
-
-                sigma_f_og.append(sigF)
-                mu_f_og.append(sigF @ auxCalc)
-                # muF = np.array(mu_f_og)
-            sigma_f_og = np.array(sigma_f_og)
-            mu_f_og = np.array(mu_f_og)
-            compare_results(sigma_f, sigma_f_og)
-            compare_results(mu_f, mu_f_og)
-
-        # #creation of Sigma_wij and mu_wij
-        sigma_w = np.empty((self.q, self.p, self.N, self.N))
-        mu_w = np.empty((self.p, self.q, self.N))
-
-        diagonal_vector = mu_f * mu_f + np.einsum("ijj->ij", sigma_f)
-
-        for j in range(self.q):
-            residuals = y - np.sum(np.delete(mu_f * muW, j, axis=1), axis=1)
-
+            f = mu_f[j]
+            residual += mu_w[:, j] * f
+            second_moment = f**2 + np.diag(sigma_f[j])
             for i in range(self.p):
-                sigma_w[j, i] = Kw[j, i] - Kw[j, i] @ np.linalg.solve(
-                    np.diag((variance[i] / diagonal_vector[j])) + Kw[j, i], Kw[j, i]
-                )
-                pred = residuals[i] * mu_f[j, :] / variance[i]
-                mu_w[i, j] = sigma_w[j, i] @ pred
-
-        if compare_results:  # pragma: no cover
-            sigma_w_og, mu_w_og = [], np.zeros_like(muW)
-            for j in range(self.q):
-                for i in range(self.p):
-                    mu_fj = mu_f_og[j]
-                    var_fj = np.diag(sigma_f_og[j])
-                    Diag_ij = (mu_fj * mu_fj + var_fj) / (jitt2[i] + self.yerr2[i, :])
-                    Kw_ij = Kw[j, i, :, :]
-                    CovWij = np.diag(1 / Diag_ij) + Kw_ij
-                    sigWij = Kw_ij - Kw_ij @ np.linalg.solve(CovWij, Kw_ij)
-                    sigma_w_og.append(sigWij)
-                    sumNj = np.zeros(self.N)
-                    for k in range(self.q):
-                        if k != j:
-                            sumNj += mu_f_og[k].reshape(self.N) * np.array(muW[i, k, :])
-                    auxCalc = ((y[i, :] - sumNj) * mu_f_og[j, :]) / (
-                        jitt2[i] + self.yerr2[i, :]
-                    )
-                    mu_w_og[i, j, :] = sigWij @ auxCalc
-
-            sigma_w_og = np.array(sigma_w_og).reshape(self.q, self.p, self.N, self.N)
-
-            compare_results(sigma_w, sigma_w_og)
-            compare_results(mu_w, mu_w_og)
-
-        # input('all good!')
+                sigma_w[j, i] = covariance(Lw[j, i], second_moment / variance[i])
+                mu_w[i, j] = sigma_w[j, i] @ (residual[i] * f / variance[i])
+            residual -= mu_w[:, j] * f
         return sigma_f, mu_f, sigma_w, mu_w
 
     def _expectedLogLike(self, y, jitt2, sigma_f, mu_f, sigma_w, mu_w):
@@ -914,68 +809,23 @@ class MeanFieldInference:
             logp: float
                 Expected log prior value
         """
-        compare_results = False
 
-        # we have Q nodes -> j in the paper; we have P y(x)s -> i in the paper
-        Kw = Kw.reshape(self.q, self.p, self.N, self.N)
+        def factor_prior(L, mean, covariance):
+            quadratic = mean @ cho_solve((L, True), mean)
+            trace = np.trace(cho_solve((L, True), covariance))
+            return -np.log(np.diag(L)).sum() - 0.5 * (quadratic + trace)
+
         Lw = Lw.reshape(self.q, self.p, self.N, self.N)
-        muW = mu_w.reshape(self.q, self.p, self.N)
-
-        first_term = (
-            0.0  # calculation of the first term of eq.15 of Nguyen & Bonilla (2013)
-        )
-        second_term = (
-            0.0  # calculation of the second term of eq.15 of Nguyen & Bonilla (2013)
-        )
-        sumSigmaF = np.zeros_like(sigma_f[0])
-
+        logp = -0.5 * self.d * np.log(2 * np.pi)
         for j in range(self.q):
-            Lfj = Lf[j]
-            logKf = np.sum(np.log(np.diag(Lfj)))
-
-            mu_reshaped = mu_f[0, j, :]
-            muKmu = mu_reshaped.T @ cho_solve((Lfj, True), mu_reshaped)
-
-            if compare_results:  # pragma: no cover
-                muK = np.linalg.solve(Lfj, mu_f[:, j, :].reshape(self.N))
-                muKmu_og = muK @ muK
-                compare_results(muKmu, muKmu_og)
-
-            sumSigmaF = sumSigmaF + sigma_f[j]
-
-            trace = np.trace(cho_solve((Lfj, True), sumSigmaF))
-
-            if compare_results:  # pragma: no cover
-                trace_og = np.trace(np.linalg.solve(Kf[j], sumSigmaF))
-                compare_results(trace, trace_og)
-
-            first_term += -logKf - 0.5 * (muKmu + trace)
-
+            logp += factor_prior(Lf[j], mu_f[0, j], sigma_f[j])
             for i in range(self.p):
-                muKmu = muW[j, i].T @ cho_solve((Lw[j, i, :, :], True), muW[j, i])
-                trace = np.trace(cho_solve((Lw[j, i, :, :], True), sigma_w[j, i, :, :]))
-
-                if compare_results:  # pragma: no cover
-                    muK = np.linalg.solve(Lw[j, i, :, :], muW[j, i])
-                    muKmu_og = muK @ muK
-                    trace_og = np.trace(
-                        np.linalg.solve(Kw[j, i, :, :], sigma_w[j, i, :, :])
-                    )
-                    compare_results(muKmu, muKmu_og)
-                    compare_results(trace, trace_og)
-
-                second_term += -np.sum(np.log(np.diag(Lw[j, i, :, :]))) - 0.5 * (
-                    muKmu + trace
-                )
-
-        const = -0.5 * self.N * self.q * (self.p + 1) * np.log(2 * np.pi)
-        logp = first_term + second_term + const
-
+                logp += factor_prior(Lw[j, i], mu_w[i, j], sigma_w[j, i])
         return logp
 
     def _entropy(self, sigma_f, sigma_w):
         """
-        Calculates the entropy in mean-field inference, corresponds to eq.14
+        Calculates the entropy in mean-field inference, corresponds to eq.16
         in Nguyen & Bonilla (2013)
 
         Args:
@@ -1222,8 +1072,9 @@ class MeanFieldInference:
             jitters: Jitter terms. Uses configured jitters when omitted.
             tstar: Times at which to predict. Uses training times when omitted.
             mu: Variational means. Uses the last stored values when omitted.
-            var: Variational variances. Uses the last stored values when
-                omitted.
+            var: Diagonal variances or full covariance blocks of shape
+                (p+1, q, N, N). Matching fitted arrays reuse the latest
+                full covariance. Other diagonal inputs assume independence.
             separate: Whether to also return node and weight predictions.
 
         Returns:
@@ -1249,7 +1100,16 @@ class MeanFieldInference:
                 mu, var = self._mu, self._var
 
         muF, muW = self._u_to_fhatW(mu.flatten())
-        varF, varW = self._u_to_fhatW(var.flatten())
+        if (
+            self.variational_covariance is not None
+            and np.array_equal(mu, self._mu)
+            and np.array_equal(var, self._var)
+        ):
+            var = self.variational_covariance
+        if var.shape == (self.p + 1, self.q, self.N, self.N):
+            varF, varW = var[:1], var[1:]
+        else:
+            varF, varW = self._u_to_fhatW(var.flatten())
         meanVal = self._mean(means, tstar)
         meanVal = np.array(np.array_split(meanVal, self.p))
         y = np.concatenate(self.y) - self._mean(means)
@@ -1264,7 +1124,7 @@ class MeanFieldInference:
                 nodes[q],
                 tstar,
                 muF[:, q, :].reshape(self.N),
-                varF[:, q, :].reshape(self.N),
+                varF[0, q],
             )
             nPred.append(n)
             nVar.append(nv)
@@ -1274,7 +1134,7 @@ class MeanFieldInference:
                     weights[q, p],
                     tstar,
                     muW[p, q, :].reshape(self.N),
-                    varW[p, q, :].reshape(self.N),
+                    varW[p, q],
                 )
                 wPred.append(w)
                 wVar.append(wv)

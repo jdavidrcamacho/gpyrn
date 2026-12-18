@@ -271,3 +271,56 @@ def test_predictive_jitter_is_added_once_per_output_not_once_per_node():
         var=var,
     )
     assert np.allclose(with_jitter - without_jitter, 0.3**2)
+
+
+def test_linear_prediction_uses_training_center(configured_single_output_model):
+    model = configured_single_output_model
+    trend = mean_functions.Linear(2, 0) + mean_functions.Constant(1)
+    model.set_components(model.nodes, model.weights, trend, 0.1)
+    for grid in (np.array([10.0]), np.array([10.0, 12.0])):
+        mean, _ = model.predict_from_variational_parameters(
+            tstar=grid, mu=np.zeros(model.d), var=np.ones(model.d)
+        )
+        np.testing.assert_allclose(mean[:, 0], 2 * (grid - model.time.mean()) + 1)
+
+
+def test_integer_times_preserve_fractional_means(single_output_data):
+    time, y, err = single_output_data
+    model = MeanFieldInference(1, time.astype(int), y, err)
+    means = [mean_functions.Constant(0.75)]
+    np.testing.assert_allclose(model._mean(means), 0.75)
+    np.testing.assert_allclose(model._mean(means, np.array([10])), 0.75)
+
+
+def test_iteration_limit_retains_latest_fit(configured_single_output_model):
+    model = configured_single_output_model
+    _, mu, var, _ = model.calculate_elbo(max_iter=1)
+    expected, variance = model.predict_from_variational_parameters(mu=mu, var=var)
+    _, actual, std, _ = model.predict(model.time)
+    np.testing.assert_allclose(actual, expected)
+    np.testing.assert_allclose(std**2, variance)
+
+
+def test_elbo_accepts_variational_arrays(configured_single_output_model):
+    model = configured_single_output_model
+    _, mu, var, _ = model.calculate_elbo(max_iter=1)
+    resumed = model.calculate_elbo(mu=mu, var=var, max_iter=1)
+    uninterrupted = model.calculate_elbo(max_iter=2)
+    for actual, expected in zip(resumed[:3], uninterrupted[:3]):
+        np.testing.assert_allclose(actual, expected)
+
+
+def test_component_count_change_resets_mask(configured_single_output_model):
+    model = configured_single_output_model
+    model.freeze_parameter(index=0)
+    model.set_components(kernels.Periodic(1, 2, 3), model.weights, 0, 0.1)
+    assert model.get_parameters().size == model.n_parameters == 7
+
+
+def test_sample_uses_requested_times(configured_single_output_model, capsys):
+    model = configured_single_output_model
+    nodes, weights = model.sample(np.arange(5.0))
+    assert nodes.shape == weights.shape == (1, 5)
+    nodes, weights = model.sample([10.0])
+    assert nodes.shape == weights.shape == (1, 1)
+    assert capsys.readouterr().out == ""

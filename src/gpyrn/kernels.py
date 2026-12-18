@@ -12,6 +12,22 @@ def _evaluate(kernel, r, t1=None, t2=None):
     return kernel(r)
 
 
+def _cross_covariance(kernel, t1, t2):
+    """Evaluate between separate observations, which share no white noise."""
+    r = t1 - t2
+
+    def cross(k):
+        if isinstance(k, WhiteNoise):
+            return np.zeros_like(r, dtype=float)
+        if isinstance(k, Sum):
+            return cross(k.k1) + cross(k.k2)
+        if isinstance(k, Multiplication):
+            return cross(k.k1) * cross(k.k2)
+        return _evaluate(k, r, t1, t2)
+
+    return cross(kernel)
+
+
 class CovarianceFunction:
     """Base class for covariance functions used by GPRN nodes and weights."""
 
@@ -184,7 +200,7 @@ class WhiteNoise(CovarianceFunction):
 
     def __call__(self, r):
         w = self.pars[0]
-        if r.ndim == 2 and r.shape[0] == r.shape[1]:
+        if r.ndim == 2 and r.shape[0] == r.shape[1] and np.all(r.diagonal() == 0):
             return w**2 * np.eye(r.shape[0])
         return np.zeros_like(r, dtype=float)
 

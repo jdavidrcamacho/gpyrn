@@ -95,7 +95,7 @@ def test_prediction_integrates_variational_covariance():
         kernel, prediction_time, mean, variational_variance
     )
 
-    covariance = gp._kernel_matrix(kernel, time)
+    covariance = kernel(time[:, None] - time) + 1e-6 * np.eye(time.size)
     cross = gp._predict_kernel_matrix(kernel, prediction_time)
     target = gp._kernel_matrix(kernel, prediction_time)
     projection = np.linalg.solve(covariance, cross.T)
@@ -107,3 +107,20 @@ def test_prediction_integrates_variational_covariance():
     )
     assert np.allclose(predicted_mean, expected_mean)
     assert np.allclose(predicted_variance, np.diag(expected_covariance))
+
+
+def test_white_noise_cross_covariance_is_independent_of_grid_size():
+    time = np.arange(3.0)
+    gp = GaussianProcess(time, time)
+    noise = kernels.WhiteNoise(2.0)
+    signal = kernels.SquaredExponential(1.0, 2.0)
+    for size in (3, 4):
+        grid = np.arange(size) + 10.0
+        np.testing.assert_allclose(noise(grid[:, None] - time), 0)
+        mean, var = gp.prediction(noise, grid, time + 1, np.full(3, 0.1))
+        np.testing.assert_allclose(mean, 0)
+        np.testing.assert_allclose(var, 4)
+        np.testing.assert_allclose(
+            gp._predict_kernel_matrix(signal + noise * signal, grid),
+            gp._predict_kernel_matrix(signal, grid),
+        )
