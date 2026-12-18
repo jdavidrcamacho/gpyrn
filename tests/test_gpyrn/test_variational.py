@@ -324,3 +324,29 @@ def test_sample_uses_requested_times(configured_single_output_model, capsys):
     nodes, weights = model.sample([10.0])
     assert nodes.shape == weights.shape == (1, 1)
     assert capsys.readouterr().out == ""
+
+
+def test_small_fit_restores_blas_threads(configured_single_output_model, monkeypatch):
+    from threadpoolctl import threadpool_info
+
+    def counts():
+        return [
+            pool["num_threads"]
+            for pool in threadpool_info()
+            if pool["user_api"] == "blas"
+        ]
+
+    model = configured_single_output_model
+    before = counts()
+    original = model._calculate_elbo_terms
+
+    def checked_sweep(*args):
+        assert all(count == 1 for count in counts())
+        return original(*args)
+
+    monkeypatch.setattr(model, "_calculate_elbo_terms", checked_sweep)
+    model.calculate_elbo(max_iter=1)
+    assert counts() == before
+    with pytest.raises(ValueError, match="max_iter"):
+        model.calculate_elbo(max_iter=0)
+    assert counts() == before

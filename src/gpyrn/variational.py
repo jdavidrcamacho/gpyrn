@@ -1,11 +1,13 @@
 """Mean-field variational inference for Gaussian process regression networks."""
 
 import time as time_module
+from contextlib import nullcontext
 from itertools import chain
 import numpy as np
-from scipy.linalg import cho_solve
+from scipy.linalg import cho_solve, solve_triangular
 from scipy.optimize import minimize
 from scipy.stats import multivariate_normal
+from threadpoolctl import threadpool_limits
 
 from . import gaussian_process, kernels
 from . import means as mean_functions
@@ -486,7 +488,10 @@ class MeanFieldInference:
         var=None,
     ):
         """
-        Calculate the evidence lower bound
+        Calculate the evidence lower bound.
+
+        For up to 256 training times, BLAS runs single-threaded during
+        the fit. This temporary limit affects all threads in the process.
 
         Args:
             nodes: list of `CovarianceFunction` instances, optional
@@ -542,28 +547,35 @@ class MeanFieldInference:
         if max_iter is None:
             max_iter = self.elbo_max_iter
 
-        j2 = np.array(jitters) ** 2
-        Kf = np.array([self._kernel_matrix(i, self.time) for i in nodes])
-        Kw = np.array([self._kernel_matrix(j, self.time) for j in weights])
-        Lf = np.array([_cholesky(j)[0] for j in Kf])
-        Lw = np.array([_cholesky(j)[0] for j in Kw])
-        y = np.concatenate(self.y) - self._mean(means)
-        y = np.array(np.array_split(y, self.p))
+        # Thread coordination dominates the small dense solves in each sweep.
+        limit = (
+            threadpool_limits(limits=1, user_api="blas")
+            if self.N <= 256
+            else nullcontext()
+        )
+        with limit:
+            j2 = np.array(jitters) ** 2
+            Kf = np.array([self._kernel_matrix(i, self.time) for i in nodes])
+            Kw = np.array([self._kernel_matrix(j, self.time) for j in weights])
+            Lf = np.array([_cholesky(j)[0] for j in Kf])
+            Lw = np.array([_cholesky(j)[0] for j in Kw])
+            y = np.concatenate(self.y) - self._mean(means)
+            y = np.array(np.array_split(y, self.p))
 
-        if max_iter < 1:
-            raise ValueError("max_iter must be positive")
-        if np.any(j2[:, None] + self.yerr2 <= 0):
-            raise ValueError("Each observation needs positive total noise variance")
-        history = []
-        for iteration in range(1, max_iter + 1):
-            elbo, mu, var, sigma_f, sigma_w = self._calculate_elbo_terms(
-                Kf, Kw, Lf, Lw, y, j2, mu, var
-            )
-            history.append(elbo)
-            if iteration > 3 and np.std(history[-3:]) < 1e-3 * max(
-                1.0, abs(np.mean(history[-3:]))
-            ):
-                break
+            if max_iter < 1:
+                raise ValueError("max_iter must be positive")
+            if np.any(j2[:, None] + self.yerr2 <= 0):
+                raise ValueError("Each observation needs positive total noise variance")
+            history = []
+            for iteration in range(1, max_iter + 1):
+                elbo, mu, var, sigma_f, sigma_w = self._calculate_elbo_terms(
+                    Kf, Kw, Lf, Lw, y, j2, mu, var
+                )
+                history.append(elbo)
+                if iteration > 3 and np.std(history[-3:]) < 1e-3 * max(
+                    1.0, abs(np.mean(history[-3:]))
+                ):
+                    break
 
         self._mu, self._var = mu.copy(), var.copy()
         self.variational_covariance = np.concatenate(
@@ -670,7 +682,7 @@ class MeanFieldInference:
         # (K^-1 + D)^-1 = L (I + L.T D L)^-1 L.T, including zero D.
         def covariance(L, precision):
             A = np.eye(self.N) + L.T @ (precision[:, None] * L)
-            B = np.linalg.solve(np.linalg.cholesky(A), L.T)
+            B = solve_triangular(np.linalg.cholesky(A), L.T, lower=True)
             return B.T @ B
 
         Lw = Lw.reshape(self.q, self.p, self.N, self.N)
