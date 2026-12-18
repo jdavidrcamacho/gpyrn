@@ -1,8 +1,11 @@
-name: Publish gpyrn 3.0.0
+name: Publish gpyrn 3.1.0
 
 on:
   push:
-    tags: [v3.0.0]
+    tags: [v3.1.0]
+  schedule:
+    # Midnight in Lisbon on 19 December 2026 (WET).
+    - cron: '0 0 19 12 *'
   workflow_dispatch:
 
 permissions: {}
@@ -28,7 +31,7 @@ jobs:
           poetry install --all-extras --no-interaction
       - name: Verify and build distributions
         run: |
-          test "$(poetry version --short)" = "3.0.0"
+          test "$(poetry version --short)" = "3.1.0"
           make check-static run-tests
           poetry check --lock
           poetry build
@@ -39,15 +42,30 @@ jobs:
           smoke_python="$RUNNER_TEMP/gpyrn-smoke/bin/python"
           "$smoke_python" -m pip install dist/*.whl
           "$smoke_python" -m pip check
-          "$smoke_python" -I -c 'import gpyrn; assert gpyrn.__version__ == "3.0.0"'
+          "$smoke_python" -I -c 'import gpyrn; assert gpyrn.__version__ == "3.1.0"'
       - uses: actions/upload-artifact@v4
         with:
-          name: gpyrn-3.0.0-distributions
+          name: gpyrn-3.1.0-distributions
           path: dist/
           if-no-files-found: error
 
+  release-window:
+    if: github.event_name != 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.window.outputs.ready }}
+    steps:
+      - name: Limit the annual cron to the intended release date
+        id: window
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$(date -u +%F)" == "2026-12-19" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: release-window
+    if: needs.release-window.outputs.ready == 'true'
+    concurrency: gpyrn-publish-3.1.0
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -55,23 +73,23 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Find the successful build for v3.0.0
+      - name: Find the successful build for v3.1.0
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v3.0.0" --jq .sha)
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v3.1.0" --jq .sha)
           run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs" \
             -f event=push -f head_sha="$sha" -f status=success \
             --jq '.workflow_runs[0].id // empty')
           if [ -z "$run_id" ]; then
-            echo "::error::No successful tag build found in publish.yml for v3.0.0 ($sha)"
+            echo "::error::No successful tag build found in publish.yml for v3.1.0 ($sha)"
             exit 1
           fi
           echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: gpyrn-3.0.0-distributions
+          name: gpyrn-3.1.0-distributions
           path: dist/
           github-token: ${{ github.token }}
           run-id: ${{ steps.build.outputs.run-id }}
@@ -87,5 +105,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v3.0.0 --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "gpyrn v3.0.0" --generate-notes --latest
+          gh release create v3.1.0 --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "gpyrn v3.1.0" --generate-notes --latest
