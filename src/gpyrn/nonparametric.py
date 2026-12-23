@@ -4,6 +4,7 @@ import numpy as np
 from scipy.linalg import LinAlgError, cholesky, cho_solve, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import logsumexp
+from scipy.spatial.distance import cdist
 from scipy.stats import multivariate_normal
 
 from . import gaussian_process, kernels, means as mean_functions
@@ -21,45 +22,18 @@ class NonparametricInference:
     """
 
     def __init__(self, num_nodes, time, k, *args):
-        if k < 1 or num_nodes < 1 or not args or len(args) % 2:
-            raise ValueError(
-                "Provide positive component and node counts and output/error pairs"
-            )
-        # number of node functions; f(x) in Wilson et al. (2012)
-        self.num_nodes = num_nodes
-        self.q = num_nodes
-        # array of the time
-        self.time = time
-        # number of observations, N in Wilson et al. (2012)
-        self.N = self.time.size
-        # mixture of k isotropic gaussian distributions
+        if any(not isinstance(n, (int, np.integer)) or n < 1 for n in (num_nodes, k)):
+            raise ValueError("Provide positive integer component and node counts")
+        self.num_nodes = self.q = num_nodes
         self.k = k
-        # the data, it should be given as data1, data1error, data2, ...
         self.args = args
-        # number of outputs y(x); p in Wilson et al. (2012)
-        self.p = int(len(self.args) / 2)
-        # total number of weights, we will have q*p weights in total
+        self.time, self.y, self.yerr = gaussian_process._observations(time, args)
+        self.p, self.N = self.y.shape
         self.qp = self.q * self.p
-        self.d = self.time.size * self.q * (self.p + 1)
-        # to organize the data we now join everything
-        self.tt = np.tile(time, self.p)  # "extended" time
-        ys = []
-        ystd = []
-        yerrs = []
-        for i, j in enumerate(args):
-            if i % 2 == 0:
-                ys.append(j)
-                ystd.append(np.std(j))
-            else:
-                yerrs.append(j)
-        self.ystd = np.array(ystd).reshape(self.p, 1)
-        self.y = np.array(ys).reshape(self.p, self.N)  # matrix p*N of outputs
-        self.yerr = np.array(yerrs).reshape(self.p, self.N)  # matrix p*N of errors
+        self.d = self.N * self.q * (self.p + 1)
+        self.tt = np.tile(self.time, self.p)
+        self.ystd = self.y.std(axis=1, keepdims=True)
         self.yerr2 = self.yerr**2
-        # check if the input was correct
-        assert int((i + 1) / 2) == self.p, (
-            "Given data and number of components dont match"
-        )
 
     def _mean(self, means, time=None):
         """Evaluate output mean functions.
@@ -124,26 +98,16 @@ class NonparametricInference:
         Returns:
             The Cholesky factor and the final nugget.
         """
-        nugget = 0  # our nugget starts as zero
-        try:
-            nugget += 1e-15
-            L = cholesky(matrix, lower=True, overwrite_a=True)
-            return L, nugget
-        except LinAlgError:
-            n = 0  # number of tries
-            while n < maximum:
-                try:
-                    L = cholesky(
-                        matrix + nugget * np.identity(matrix.shape[0]),
-                        lower=True,
-                        overwrite_a=True,
-                    )
-                    return L, nugget
-                except LinAlgError:
-                    nugget *= 10.0
-                finally:
-                    n += 1
-            raise LinAlgError("Not positive definite, even with nugget.")
+        nugget = 0.0
+        for attempt in range(maximum + 1):
+            try:
+                adjusted = (
+                    matrix if not attempt else matrix + nugget * np.eye(matrix.shape[0])
+                )
+                return cholesky(adjusted, lower=True), nugget
+            except LinAlgError:
+                nugget = 10.0 ** (attempt - 15)
+        raise LinAlgError("Not positive definite, even with nugget.")
 
     def sample_from_kernel(self, latentFunc, time=None):
         """Draw one sample from a latent kernel.
@@ -161,7 +125,7 @@ class NonparametricInference:
         mean = np.zeros_like(time)
         K = self._kernel_matrix(latentFunc, time)
         normal = multivariate_normal(mean, K, allow_singular=True).rvs()
-        return normal
+        return np.atleast_1d(normal)
 
     def calculate_elbo(self, nodes, weights, meanf, jitters, iterations=10000):
         """Fit equally weighted isotropic components by joint L-BFGS optimization.
@@ -190,7 +154,14 @@ class NonparametricInference:
         ):
             raise ValueError("Component counts must match the model")
         y = self.y - self._mean(means).reshape(self.p, self.N)
-        noise = self.yerr2 + np.asarray(jitters)[:, None] ** 2
+        jitters = np.asarray(jitters, dtype=float)
+        if (
+            jitters.shape != (self.p,)
+            or np.any(jitters < 0)
+            or not np.isfinite(jitters).all()
+        ):
+            raise ValueError("Expected one finite non-negative jitter per output")
+        noise = self.yerr2 + jitters[:, None] ** 2
         if np.any(noise <= 0):
             raise ValueError("Each observation needs positive total noise variance")
         ordered = list(nodes) + [
@@ -212,8 +183,7 @@ class NonparametricInference:
     def _entropy(self, mu, var, *, gradient=False):
         """Lower bound on mixture entropy, including normalization."""
         v = np.asarray(var).reshape(self.k)
-        delta = mu[:, None, :] - mu[None, :, :]
-        distance = np.sum(delta**2, axis=-1)
+        distance = cdist(mu, mu, "sqeuclidean")
         scale = v[:, None] + v[None, :]
         overlaps = -0.5 * (self.d * np.log(2 * np.pi * scale) + distance / scale)
         total = logsumexp(overlaps, axis=1)
@@ -222,7 +192,7 @@ class NonparametricInference:
             return bound
         prob = np.exp(overlaps - total[:, None])
         pairs = (prob + prob.T) / (self.k * scale)
-        dm = np.einsum("ij,ijd->id", pairs, delta)
+        dm = pairs.sum(axis=1)[:, None] * mu - pairs @ mu
         dv = 0.5 * np.sum(pairs * (self.d - distance / scale), axis=1)
         return bound, dm, dv
 
@@ -273,7 +243,13 @@ class NonparametricInference:
         self, nodes, weights, meanf, jitters, mu, var, iterations=200
     ):
         """Optimize a flat vector of means and log variances."""
-        if iterations < 1 or np.any(np.asarray(var) <= 0):
+        if (
+            np.size(mu) != self.k * self.d
+            or np.size(var) != self.k
+            or not np.isfinite(mu).all()
+        ):
+            raise ValueError("Invalid mixture parameters")
+        if iterations < 1 or np.any(np.asarray(var) <= 0) or not np.isfinite(var).all():
             raise ValueError("Iterations and variances must be positive")
         prepared = self._prepare(nodes, weights, meanf, jitters)
 
@@ -297,35 +273,3 @@ class NonparametricInference:
             raise RuntimeError(f"Mixture optimization failed: {result.message}")
         m, v = unpack(result.x)
         return -result.fun, m, v[:, None]
-
-    def _update_mu(self, mu, nodes, weights, meanf, jitters, var):
-        mu = mu.reshape(self.k, self.d)
-        e = -self._calculate_elbo_terms(nodes, weights, meanf, jitters, mu, var)
-        return e
-
-    def _update_var(self, var, nodes, weights, meanf, jitters, mu):
-        mu = mu.reshape(self.k, self.d)
-        e = -self._calculate_elbo_terms(nodes, weights, meanf, jitters, mu, var)
-        return e
-
-    def _squaredDistance(self, X):
-        m, n = X.shape
-        D = np.zeros((n, n))
-        for i in range(n):
-            for j in range(i + 1, n):
-                D[i, j] = np.linalg.norm(X[:, i] - X[:, j]) ** 2
-                D[j, i] = D[i, j]
-        return D
-
-    ELBOcalc = calculate_elbo
-    ELBOaux = _calculate_elbo_terms
-    sampleIt = sample_from_kernel
-    _kernelMatrix = _kernel_matrix
-    _predictKMatrix = _predict_kernel_matrix
-    _cholNugget = _cholesky_with_nugget
-    updateMUandVAR = update_mu_and_var
-    _updateMU = _update_mu
-    _updateVAR = _update_var
-
-
-inference = NonparametricInference

@@ -9,5 +9,3 @@ from .kernels import SquaredExponential as SquaredExponential
 from .means import Constant as Constant
 from .means import Linear as Linear
 from .variational import MeanFieldInference as MeanFieldInference
-
-inference = MeanFieldInference

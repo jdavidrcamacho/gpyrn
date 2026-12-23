@@ -1,4 +1,5 @@
 from multiprocessing import Pool
+from pathlib import Path
 
 import corner
 import emcee
@@ -10,12 +11,9 @@ from gpyrn import kernels
 from gpyrn import means as mean_functions
 from gpyrn import variational
 
-plt.close("all")
-plt.rcParams["figure.figsize"] = [8, 4]
-
 time = np.linspace(0, 100, 25)
 y1 = 20 * np.sin(2 * np.pi * time / 31)
-y1err = np.random.rand(25)
+y1err = np.random.default_rng(42).random(25)
 GPRN = variational.MeanFieldInference(1, time, y1, y1err)
 
 # Priors
@@ -62,56 +60,62 @@ def logPosterior(thetas):
     return logposterior
 
 
-ndim = priors().size
-nwalkers = 2 * ndim
+def main():
+    """Run the sampler once, including on systems that spawn worker processes."""
+    ndim = priors().size
+    nwalkers = 2 * ndim
+
+    filename = "savedProgress.h5"
+    if Path(filename).exists():
+        raise FileExistsError(filename)
+    backend = emcee.backends.HDFBackend(filename)
+
+    with Pool(8) as pool:
+        sampler = emcee.EnsembleSampler(
+            nwalkers, ndim, logPosterior, backend=backend, pool=pool
+        )
+
+        p0 = [priors() for i in range(nwalkers)]
+        sampler.run_mcmc(p0, 1000, progress=True)
+
+    # chains plot
+    fig, axes = plt.subplots(6, figsize=(7, 12), sharex=True)
+    samples = sampler.get_chain()
+    labels = [
+        r"$\eta_1$",
+        r"$\eta_3$",
+        r"$\eta_4$",
+        r"$\theta_1$",
+        r"$\theta_2$",
+        "jitter",
+    ]
+    for i in range(ndim):
+        ax = axes[i]
+        ax.plot(samples[:, :, i], "k", alpha=0.3)
+        ax.set_xlim(0, len(samples))
+        ax.set_ylabel(labels[i])
+        ax.yaxis.set_label_coords(-0.1, 0.5)
+    axes[-1].set_xlabel("step number")
+
+    # corner plot
+    flat_samples = sampler.get_chain(discard=500, thin=10, flat=True)
+    fig = corner.corner(
+        flat_samples,
+        labels=labels,
+        color="k",
+        bins=50,
+        quantiles=[0.16, 0.5, 0.84],
+        smooth=True,
+        smooth1d=True,
+        show_titles=True,
+        plot_density=True,
+        plot_contours=True,
+        fill_contours=True,
+        plot_datapoints=False,
+    )
+
+    plt.show()
 
 
-filename = "savedProgress.h5"
-backend = emcee.backends.HDFBackend(filename)
-backend.reset(nwalkers, ndim)
-
-pool = Pool(8)
-sampler = emcee.EnsembleSampler(
-    nwalkers, ndim, logPosterior, backend=backend, pool=pool
-)
-
-p0 = [priors() for i in range(nwalkers)]
-sampler.run_mcmc(p0, 1000, progress=True)
-
-# chains plot
-fig, axes = plt.subplots(6, figsize=(7, 12), sharex=True)
-samples = sampler.get_chain()
-labels = [
-    r"$\eta_1$",
-    r"$\eta_3$",
-    r"$\eta_4$",
-    r"$\theta_1$",
-    r"$\theta_2$",
-    "jitter",
-]
-for i in range(ndim):
-    ax = axes[i]
-    ax.plot(samples[:, :, i], "k", alpha=0.3)
-    ax.set_xlim(0, len(samples))
-    ax.set_ylabel(labels[i])
-    ax.yaxis.set_label_coords(-0.1, 0.5)
-axes[-1].set_xlabel("step number")
-
-# corner plot
-flat_samples = sampler.get_chain(discard=500, thin=10, flat=True)
-fig = corner.corner(
-    flat_samples,
-    labels=labels,
-    color="k",
-    bins=50,
-    quantiles=[0.16, 0.5, 0.84],
-    smooth=True,
-    smooth1d=True,
-    show_titles=True,
-    plot_density=True,
-    plot_contours=True,
-    fill_contours=True,
-    plot_datapoints=False,
-)
-
-plt.show()
+if __name__ == "__main__":
+    main()

@@ -1,8 +1,10 @@
 """Mean-field variational inference for Gaussian process regression networks."""
 
-import time as time_module
 from contextlib import nullcontext
+from fnmatch import fnmatchcase
 from itertools import chain
+from pathlib import Path
+
 import numpy as np
 from scipy.linalg import cho_solve, solve_triangular
 from scipy.optimize import minimize
@@ -12,25 +14,6 @@ from threadpoolctl import threadpool_limits
 from . import gaussian_process, kernels
 from . import means as mean_functions
 from .utils import Array, _array_input
-
-
-def compare_results(a, b):  # pragma: no cover
-    if not np.allclose(a, b):
-        print(a, b)
-        raise Exception
-
-
-def _cholesky(matrix):
-    """Return the Cholesky decomposition of a covariance matrix.
-
-    Args:
-        matrix: Matrix to decompose.
-
-    Returns:
-        The Cholesky factor and the nugget added to the diagonal.
-    """
-    return np.linalg.cholesky(matrix), 0.0
-    #  + 1.25e-6 * np.eye(matrix.shape[0])), 1.25e-6
 
 
 class MeanFieldInference:
@@ -46,28 +29,14 @@ class MeanFieldInference:
     """
 
     def __init__(self, q: int, time: Array, *args):
+        if not isinstance(q, (int, np.integer)) or q < 1:
+            raise ValueError("Expected a positive integer number of nodes")
         self.q = q
-        self.time = time
-        self.N = self.time.size
-
-        # check if the input was correct
-        msg = "Number of observed data arrays should be even: y1, y1error, ..."
-        if not (len(args) > 0 and len(args) % 2 == 0):
-            raise ValueError(msg)
-        msg = "Output arrays should all have the same dimensions as time"
-        if not np.all(np.array([len(a) for a in args]) == self.N):
-            raise ValueError(msg)
-
-        # number of outputs
-        self.p = int(len(args) / 2)
-        # total number of weights
+        self.time, self.y, self.yerr = gaussian_process._observations(time, args)
+        self.p, self.N = self.y.shape
         self.qp = self.q * self.p
         self.d = self.N * self.q * (self.p + 1)
-
-        # to organize the data, we now join everything
-        self.tt = np.tile(time, self.p)  # "extended" time
-        self.y = np.concatenate([args[::2]])
-        self.yerr = np.concatenate([args[1::2]])
+        self.tt = np.tile(self.time, self.p)
         self.yerr2 = self.yerr**2
 
         self._components_set = False
@@ -109,32 +78,41 @@ class MeanFieldInference:
             msg += f"expected {self.qp} got {len(weights)}"
             raise ValueError(msg)
 
-        if isinstance(means, (int, float, mean_functions.MeanFunction)):
+        if means is None:
+            means = [None] * self.p
+        if isinstance(means, mean_functions.MeanFunction) or np.isscalar(means):
             means = [means]
         if len(means) != self.p:
             msg = "Wrong number of means provided, "
             msg += f"expected {self.p} got {len(means)}"
             raise ValueError(msg)
 
-        if isinstance(jitters, (int, float)):
-            jitters = [jitters]
-        if len(jitters) != self.p:
-            msg = "Wrong number of jitters provided, "
-            msg += f"expected {self.p} got {len(jitters)}"
-            raise ValueError(msg)
-
+        jitters = self._check_jitters(jitters)
+        old_names = tuple(self.parameters_dict) if self._components_set else ()
         self.nodes = nodes
         self.weights = weights
         self.means = [
-            mean_functions.Constant(mean) if isinstance(mean, (int, float)) else mean
+            mean_functions.Constant(0 if mean is None else mean)
+            if mean is None or np.isscalar(mean)
+            else mean
             for mean in means
         ]
-        self.jitters = np.array(jitters, dtype=float)
-        if np.any(self.jitters < 0):
-            raise ValueError("jitters must be non-negative")
+        self.jitters = jitters.copy()
+        self._mu = self._var = self.variational_covariance = None
         self._components_set = True
-        if self._frozen_mask.size != self.n_parameters:
+        if tuple(self.parameters_dict) != old_names:
             self._frozen_mask = np.zeros(self.n_parameters, dtype=bool)
+
+    def _check_jitters(self, jitters):
+        """Return one finite non-negative jitter per output."""
+        values = np.atleast_1d(np.asarray(jitters, dtype=float))
+        if values.shape != (self.p,):
+            raise ValueError(
+                f"Wrong number of jitters provided, expected {self.p} got {values.size}"
+            )
+        if not np.isfinite(values).all() or np.any(values < 0):
+            raise ValueError("jitters must be finite and non-negative")
+        return values
 
     def get_parameters(
         self, nodes=None, weights=None, means=None, jitters=None, include_frozen=False
@@ -142,41 +120,20 @@ class MeanFieldInference:
         """
         Get the values of all the GPRN parameters
         """
-        nones = [nodes is None, weights is None, means is None, jitters is None]
-        if not self._components_set and all(nones):
-            msg = "Cannot get parameters. "
-            msg += "Provide arguments or run set_components before."
-            raise ValueError(msg)
-
-        if self._components_set:
-            p = []
-            for node in self.nodes:
-                p.append(node.get_parameters())
-            for weight in self.weights:
-                p.append(weight.get_parameters())
-            for mean in self.means:
-                p.append(mean.get_parameters())
-            for jitter in self.jitters:
-                p.append(np.array([jitter]))
-        else:
-            p = []
-            if nodes is not None:
-                for node in nodes:
-                    p.append(node.get_parameters())
-            if weights is not None:
-                for weight in weights:
-                    p.append(weight.get_parameters())
-            if means is not None:
-                for mean in means:
-                    p.append(mean.get_parameters())
-            if jitters is not None:
-                for jitter in jitters:
-                    p.append(np.array([jitter]))
-
-        if include_frozen:
-            return np.concatenate(p).ravel()
-        else:
-            return np.concatenate(p).ravel()[~self.frozen_mask]
+        nodes, weights, means, jitters = self._get_components(
+            nodes, weights, means, jitters
+        )
+        parts = [
+            c.get_parameters() for c in chain(nodes, weights, means) if c is not None
+        ]
+        parameters = np.concatenate([*parts, jitters])
+        if (
+            include_frozen
+            or not self._components_set
+            or parameters.size != self._frozen_mask.size
+        ):
+            return parameters
+        return parameters[~self.frozen_mask]
 
     @_array_input
     def set_parameters(self, parameters: Array):
@@ -186,35 +143,28 @@ class MeanFieldInference:
         msg = "GPRN components not set, use set_components"
         assert self._components_set, msg
         all_parameters = self.get_parameters(include_frozen=True)
-        n_free_parameters = self.n_parameters - self.frozen_mask.sum()
-
-        if parameters.size == self.n_parameters:
-            # all parameters provided, even if some may be frozen
-            # we ignore the frozen ones
-            parameters[self.frozen_mask] = all_parameters[self.frozen_mask]
-
-        elif parameters.size == n_free_parameters:
-            # only non-frozen parameters were provided, fill in the frozen ones
-            for i, par in enumerate(all_parameters):
-                if self.frozen_mask[i]:
-                    parameters = np.insert(parameters, i, par)
-
-        else:
-            # wrong numer of parameters provided
-            NP = parameters.size
-            ep = self.n_parameters
-            fp = n_free_parameters
-            msg = f"Wrong number of parameters provided: got {NP}, "
-            if ep == fp:
-                msg += f"expected {ep}"
-            else:
-                msg += f"expected {ep} (all) or {fp} (not frozen)"
-            raise ValueError(msg)
-
-        it = [self.nodes, self.weights, self.means]
-        for component in chain.from_iterable(it):
-            parameters = component.set_parameters(parameters)
-        self.jitters = parameters
+        free = ~self.frozen_mask
+        if parameters.shape == all_parameters.shape:
+            parameters = parameters[free]
+        if parameters.shape != (free.sum(),):
+            raise ValueError(
+                f"Wrong number of parameters provided: got {parameters.size}, expected {free.sum()} free or {free.size} total"
+            )
+        all_parameters[free] = parameters
+        if not np.isfinite(all_parameters).all():
+            raise ValueError("Parameters must be finite")
+        jitters = self._check_jitters(all_parameters[-self.p :])
+        # Validate all kernels before changing any model state.
+        offset = 0
+        for kernel in chain(self.nodes, self.weights):
+            end = offset + kernel.pars.size
+            kernel._validate(all_parameters[offset:end])
+            offset = end
+        remaining = all_parameters
+        for component in chain(self.nodes, self.weights, self.means):
+            remaining = component.set_parameters(remaining)
+        self.jitters = jitters.copy()
+        self._mu = self._var = self.variational_covariance = None
 
     @property
     def n_parameters(self):
@@ -236,13 +186,13 @@ class MeanFieldInference:
 
         p = {}
         for i, node in enumerate(self.nodes, start=1):
-            for par, val in zip(node._param_names, node.pars):
+            for par, val in zip(node._param_names, node.get_parameters()):
                 p[f"node{i}.{par}"] = val
         for i, weight in enumerate(self.weights, start=1):
-            for par, val in zip(weight._param_names, weight.pars):
+            for par, val in zip(weight._param_names, weight.get_parameters()):
                 p[f"weight{i}.{par}"] = val
         for i, mean in enumerate(self.means, start=1):
-            for par, val in zip(mean._param_names, mean.pars):
+            for par, val in zip(mean._param_names, mean.get_parameters()):
                 p[f"mean{i}.{par}"] = val
         for i, jit in enumerate(self.jitters, start=1):
             p[f"jitter{i}"] = jit
@@ -257,33 +207,28 @@ class MeanFieldInference:
                 Index (or indices) of the parameters to freeze
             name: str
                 Name of the parameter to freeze. Including a "*" in `name`
-                allows to freeze more than one parameter at once. For example,
+                matches multiple parameter names. For example,
                 name='node1*' will freeze all parameters of the first node.
         """
-        self.frozen_mask
-        if index is None and name is None:
+        self._set_frozen(index, name, True)
+
+    def _set_frozen(self, index, name, value):
+        """Apply an index or a wildcard pattern to the parameter mask."""
+        if (index is None) == (name is None):
             raise ValueError("Provide either index or name")
-        if name is None:
-            self._frozen_mask[index] = True
-        elif index is None:
-            if "*" in name:
-                names = list(self.parameters_dict.keys())
-                name = name.replace("*", "")
-                for index, known_name in enumerate(names):
-                    if name in known_name:
-                        self._frozen_mask[index] = True
-            else:
-                msg = f'Name "{name}" not found in parameters_dict'
-                assert name in self.parameters_dict, msg
-                index = list(self.parameters_dict.keys()).index(name)
-                self._frozen_mask[index] = True
+        if name is not None:
+            index = [
+                i
+                for i, key in enumerate(self.parameters_dict)
+                if fnmatchcase(key, name)
+            ]
+            if not index:
+                raise ValueError(f'Name "{name}" not found in parameters_dict')
+        self.frozen_mask[index] = value
 
     def freeze_all_parameters(self):
         """Freeze (do not fit for) all parameters"""
         self._frozen_mask = np.ones(self._frozen_mask.size, dtype=bool)
-
-    fix_parameter = freeze_parameter
-    fix_all_parameters = freeze_all_parameters
 
     def thaw_parameter(self, index=None, name=None):
         """
@@ -294,33 +239,14 @@ class MeanFieldInference:
                 Index (or indices) of the parameters to thaw
             name: str
                 Name of the parameter to thaw. Including a "*" in `name`
-                allows to freeze more than one parameter at once. For example,
+                matches multiple parameter names. For example,
                 name='node1*' will thaw all parameters of the first node.
         """
-        self.frozen_mask
-        if index is None and name is None:
-            raise ValueError("Provide either index or name")
-        if name is None:
-            self._frozen_mask[index] = False
-        elif index is None:
-            if "*" in name:
-                names = list(self.parameters_dict.keys())
-                name = name.replace("*", "")
-                for index, known_name in enumerate(names):
-                    if name in known_name:
-                        self._frozen_mask[index] = False
-            else:
-                msg = f'Name "{name}" not found in parameters_dict'
-                assert name in self.parameters_dict, msg
-                index = list(self.parameters_dict.keys()).index(name)
-                self._frozen_mask[index] = False
+        self._set_frozen(index, name, False)
 
     def thaw_all_parameters(self):
         """Thaw (free) all parameters"""
         self._frozen_mask = np.zeros(self._frozen_mask.size, dtype=bool)
-
-    free_parameter = thaw_parameter
-    free_all_parameters = thaw_all_parameters
 
     @property
     def frozen_mask(self):
@@ -360,7 +286,9 @@ class MeanFieldInference:
         Returns:
             Covariance matrix with a small diagonal nugget.
         """
-        return gaussian_process.training_covariance(kernel, time)
+        return gaussian_process.training_covariance(
+            kernel, self.time if time is None else time
+        )
 
     def _tiny_nugget_kernel_matrix(self, kernel, time=None):
         """Evaluate a kernel with the smallest prediction-time nugget.
@@ -372,15 +300,9 @@ class MeanFieldInference:
         Returns:
             Covariance matrix with a tiny diagonal nugget.
         """
-        t1 = time[:, None]
-        t2 = time[None, :]
-        r = t1 - t2
-        if getattr(kernel, "requires_absolute_times", False):
-            K = kernel(r, t1, t2)
-        else:
-            K = kernel(r)
-        K = K + 1.25e-12 * np.eye(time.size)
-        return K
+        return gaussian_process.training_covariance(
+            kernel, self.time if time is None else time, 1.25e-12
+        )
 
     def _predict_kernel_matrix(self, kernel, time):
         """Build a training-to-prediction cross-covariance matrix.
@@ -411,8 +333,11 @@ class MeanFieldInference:
 
     def _initMuVar(self, nodes, weights, jitter):
         # Kernel lists are node-major, latent weight arrays are output-major.
-        nodes_amp = np.array([n.pars[0] for n in nodes])
-        weights_amp = np.array([w.pars[0] for w in weights]).reshape(self.q, self.p)
+        def amplitude(kernel):
+            return np.sqrt(np.mean(kernels._diagonal(kernel, self.time)))
+
+        nodes_amp = np.array([amplitude(n) for n in nodes])
+        weights_amp = np.array([amplitude(w) for w in weights]).reshape(self.q, self.p)
         ratio = (
             np.maximum(np.abs(nodes_amp[:, None]), 1e-12)
             / np.maximum(np.abs(weights_amp), 1e-12)
@@ -461,16 +386,25 @@ class MeanFieldInference:
 
     def _get_components(self, nodes=None, weights=None, means=None, jitters=None):
         # if nothing was given, componentes must be already set
-        all_none = all([i is None for i in (nodes, weights, means, jitters)])
-        msg = "GPRN components not set, use set_components"
-        if all_none and not self._components_set:
-            raise ValueError(msg)
-
+        if not self._components_set and any(
+            x is None for x in (nodes, weights, jitters)
+        ):
+            raise ValueError("GPRN components not set, use set_components")
         nodes = self.nodes if nodes is None else nodes
         weights = self.weights if weights is None else weights
-        means = self.means if means is None else means
+        if means is None:
+            means = self.means if self._components_set else [None] * self.p
         jitters = self.jitters if jitters is None else jitters
-        return nodes, weights, means, jitters
+        if isinstance(nodes, kernels.CovarianceFunction):
+            nodes = [nodes]
+        if isinstance(weights, kernels.CovarianceFunction):
+            weights = [weights]
+        if isinstance(means, mean_functions.MeanFunction) or np.isscalar(means):
+            means = [means]
+        if (len(nodes), len(weights), len(means)) != (self.q, self.qp, self.p):
+            raise ValueError("Component counts must match the model")
+        means = [mean_functions.Constant(m) if np.isscalar(m) else m for m in means]
+        return nodes, weights, means, self._check_jitters(jitters)
 
     @property
     def ELBO(self):
@@ -525,7 +459,9 @@ class MeanFieldInference:
         )
 
         # initial variational parameters
-        if mu is None or var is None:
+        if (mu is None) != (var is None):
+            raise ValueError("Provide both mu and var")
+        if mu is None:
             mu = var = "init"
 
         if isinstance(mu, str) or isinstance(var, str):
@@ -543,6 +479,12 @@ class MeanFieldInference:
             mu, var = np.asarray(mu, dtype=float), np.asarray(var, dtype=float)
             if mu.size != self.d or var.size != self.d:
                 raise ValueError(f"mu and var must each have {self.d} values")
+            if (
+                not np.isfinite(mu).all()
+                or not np.isfinite(var).all()
+                or np.any(var < 0)
+            ):
+                raise ValueError("Expected finite means and non-negative variances")
 
         if max_iter is None:
             max_iter = self.elbo_max_iter
@@ -557,10 +499,9 @@ class MeanFieldInference:
             j2 = np.array(jitters) ** 2
             Kf = np.array([self._kernel_matrix(i, self.time) for i in nodes])
             Kw = np.array([self._kernel_matrix(j, self.time) for j in weights])
-            Lf = np.array([_cholesky(j)[0] for j in Kf])
-            Lw = np.array([_cholesky(j)[0] for j in Kw])
-            y = np.concatenate(self.y) - self._mean(means)
-            y = np.array(np.array_split(y, self.p))
+            Lf = np.linalg.cholesky(Kf)
+            Lw = np.linalg.cholesky(Kw)
+            y = self.y - self._mean(means).reshape(self.p, self.N)
 
             if max_iter < 1:
                 raise ValueError("max_iter must be positive")
@@ -622,15 +563,8 @@ class MeanFieldInference:
 
         # new mean and var for the nodes
         muF = muF.reshape(1, self.q, self.N)
-        varF = np.zeros_like(varF)
-        for i in range(self.q):
-            varF[:, i, :] = np.diag(sigmaF[i, :, :])
-
-        # new mean and var for the weights
-        varW = np.zeros_like(varW)
-        for j in range(self.q):
-            for i in range(self.p):
-                varW[i, j, :] = np.diag(sigmaW[j, i, :, :])
+        varF = np.diagonal(sigmaF, axis1=-2, axis2=-1)[None]
+        varW = np.diagonal(sigmaW, axis1=-2, axis2=-1).swapaxes(0, 1)
 
         new_mu = np.concatenate((muF, muW))
         new_var = np.concatenate((varF, varW))
@@ -734,69 +668,14 @@ class MeanFieldInference:
             logl: float
                 Expected log-likelihood
         """
-        compare_results = False
-
-        # shape: p x N
         variance = jitt2[:, None] + self.yerr2
-
-        logl = -0.5 * np.sum(np.log(2 * np.pi * variance))
-
-        if compare_results:  # pragma: no cover
-            logl_og = 0
-            for p in range(self.p):
-                for n in range(self.N):
-                    logl_og += np.log(2 * np.pi * (jitt2[p] + self.yerr2[p, n]))
-            logl_og *= -0.5
-            compare_results(logl, logl_og)
-
-        Ωnu = np.einsum("ijk,ij->ik", mu_w.T, mu_f[0].T).T
-        resid = y - Ωnu
-        term2 = -0.5 * np.sum(resid**2 / variance)
-        logl += term2
-
-        if compare_results:  # pragma: no cover
-            sumN = []
-            for n in range(self.N):
-                for p in range(self.p):
-                    Ydiff = y[p, n] - mu_f[0, :, n] @ mu_w[p, :, n].T
-                    bottom = jitt2[p] + self.yerr2[p, n]
-                    sumN.append((Ydiff.T * Ydiff) / bottom)
-            term2_og = -0.5 * np.sum(sumN)
-            compare_results(term2, term2_og)
-            logl_og += term2_og
-
-        sigma_f_diagonals = np.einsum("ijj->ij", sigma_f)
-        sigma_w_diagonals = np.einsum("ijkk->ijk", sigma_w)
-
-        value = 0.0
-        for i in range(self.p):
-            for j in range(self.q):
-                _1 = sigma_f_diagonals[j].T @ (mu_w[i, j] ** 2 / variance[i])
-                _2 = sigma_w_diagonals[j, i].T @ (mu_f[0, j] ** 2 / variance[i])
-                _3 = sigma_f_diagonals[j].T @ (sigma_w_diagonals[j, i] / variance[i])
-                value += _1 + _2 + _3
-        logl += -0.5 * value
-
-        if compare_results:  # pragma: no cover
-            value_og = 0
-            for p in range(self.p):
-                for q in range(self.q):
-                    value_og += np.sum(
-                        (
-                            np.diag(sigma_f[q, :, :]) * mu_w[p, q, :] * mu_w[p, q, :]
-                            + np.diag(sigma_w[q, p, :, :])
-                            * mu_f[:, q, :]
-                            * mu_f[:, q, :]
-                            + np.diag(sigma_f[q, :, :]) * np.diag(sigma_w[q, p, :, :])
-                        )
-                        / (jitt2[p] + self.yerr2[p, :])
-                    )
-            compare_results(value, value_og)
-            logl_og += -0.5 * value_og
-
-            compare_results(logl, logl_og)
-
-        return logl
+        vf = np.diagonal(sigma_f, axis1=-2, axis2=-1)
+        vw = np.diagonal(sigma_w, axis1=-2, axis2=-1).swapaxes(0, 1)
+        residual = y - (mu_w * mu_f).sum(axis=1)
+        uncertainty = (vf * mu_w**2 + vw * (vf + mu_f**2)).sum(axis=1)
+        return -0.5 * np.sum(
+            np.log(2 * np.pi * variance) + (residual**2 + uncertainty) / variance
+        )
 
     def _expectedLogPrior(self, Kf, Kw, Lf, Lw, sigma_f, mu_f, sigma_w, mu_w):
         """
@@ -852,10 +731,10 @@ class MeanFieldInference:
         """
         entropy = 0.0
         for j in range(self.q):
-            L1 = _cholesky(sigma_f[j])[0]
+            L1 = np.linalg.cholesky(sigma_f[j])
             entropy += np.sum(np.log(np.diag(L1)))
             for i in range(self.p):
-                L2 = _cholesky(sigma_w[j, i, :, :])[0]
+                L2 = np.linalg.cholesky(sigma_w[j, i])
                 entropy += np.sum(np.log(np.diag(L2)))
         const = 0.5 * self.q * (self.p + 1) * self.N * (1 + np.log(2 * np.pi))
         return entropy + const
@@ -864,28 +743,35 @@ class MeanFieldInference:
         """Return the negative ELBO for given values of the parameters"""
         msg = "GPRN components not set, use set_components"
         assert self._components_set, msg
-        self.set_parameters(parameters)
+        try:
+            self.set_parameters(parameters)
+        except ValueError:
+            if np.size(parameters) not in (
+                self.n_parameters,
+                (~self.frozen_mask).sum(),
+            ):
+                raise
+            return np.inf
+        # A proposal must have the same objective regardless of sampler history.
+        if np.any(self.yerr2 + self.jitters[:, None] ** 2 <= 0):
+            return np.inf
+        return -self.calculate_elbo(max_iter=max_iter)[0]
 
-        start = time_module.time()
-        elbo, _, _, _ = self.calculate_elbo(
-            self.nodes,
-            self.weights,
-            self.means,
-            self.jitters,
-            max_iter=max_iter,
-            mu="previous",
-            var="previous",
-        )
-        end = time_module.time()
-
-        spaces = 20 * " "
-        print(
-            f"ELBO={elbo:7.2f} (took {1e3 * (end - start):5.2f} ms){spaces}",
-            end="\r",
-            flush=True,
-        )
-        # print()
-        return -elbo
+    def _select_parameters(self, variables):
+        """Use the same free parameters in optimization and sampling."""
+        if isinstance(variables, str) and variables.startswith("-"):
+            self.thaw_all_parameters()
+            self.freeze_parameter(name=variables[1:])
+        elif variables is not None:
+            if isinstance(variables, str):
+                variables = [variables]
+            if not isinstance(variables, list):
+                raise ValueError("vars should be a string or list")
+            self.freeze_all_parameters()
+            for name in variables:
+                self.thaw_parameter(name=name)
+        if self.frozen_mask.all():
+            raise ValueError("Select at least one free parameter")
 
     def optimize(self, vars=None, **kwargs):  # pragma: no cover
         """
@@ -905,26 +791,11 @@ class MeanFieldInference:
             **kwargs : dict
                 Keyword arguments passed directly to scipy.optimize.minimize
         """
-        if vars is not None:
-            if isinstance(vars, str):
-                if "-" in vars:
-                    vars = vars.replace("-", "")
-                    self.thaw_parameter(name="*")  # thaw all
-                    self.freeze_parameter(name=vars)  # freeze vars
-                else:
-                    self.freeze_parameter(name="*")  # freeze all
-                    self.thaw_parameter(name=vars)  # thaw vars
-            elif isinstance(vars, list):
-                self.freeze_parameter(name="*")  # freeze all
-                for var in vars:
-                    self.thaw_parameter(name=var)  # except all vars
-            else:
-                msg = f"`vars` should be str or list, got {type(vars)}"
-                raise ValueError(msg)
+        self._select_parameters(vars)
 
         kwargs.setdefault("method", "Nelder-Mead")
         res = minimize(self.negative_elbo, self.get_parameters(), **kwargs)
-        self.set_parameters(res.x)
+        self.negative_elbo(res.x)
         return res
 
     def mcmc(self, priors, p0=None, vars=None, niter=500, **kwargs):  # pragma: no cover
@@ -949,31 +820,16 @@ class MeanFieldInference:
                         sample parameter_names and hold the others fixed
             niter: int
                 Number of MCMC iterations
-            **kwargs : dict
-                Keyword arguments passed directly to emcee.EnsembleSampler
+            **kwargs: Options for emcee.EnsembleSampler.
+                Use backend=None for in-memory sampling. By default a fresh
+                gprn.h5 file is created. Existing files are never reset.
         """
         from emcee import EnsembleSampler, backends
-        from emcee.utils import sample_ellipsoid
 
         msg = "GPRN components not set, use set_components"
         assert self._components_set, msg
 
-        if vars is not None:
-            if isinstance(vars, str):
-                if "-" in vars:
-                    vars = vars.replace("-", "")
-                    self.thaw_parameter(name="*")  # thaw all
-                    self.freeze_parameter(name=vars)  # freeze vars
-                else:
-                    self.freeze_parameter(name="*")  # freeze all
-                    self.thaw_parameter(name=vars)  # thaw vars
-            elif isinstance(vars, list):
-                self.freeze_parameter(name="*")  # freeze all
-                for var in vars:
-                    self.thaw_parameter(name=var)  # except all vars
-            else:
-                msg = f"`vars` should be str or list, got {type(vars)}"
-                raise ValueError(msg)
+        self._select_parameters(vars)
 
         all_parameter_names = np.array(list(self.parameters_dict.keys()))
         free_parameter_names = all_parameter_names[~self.frozen_mask]
@@ -992,7 +848,7 @@ class MeanFieldInference:
 
         def logposterior(parameters):
             _logprior = logprior(parameters)
-            if np.isneginf(_logprior):
+            if not np.isfinite(_logprior):
                 return -np.inf, -np.inf
             elbo = -self.negative_elbo(parameters, max_iter=100)
             return _logprior + elbo, elbo
@@ -1015,35 +871,27 @@ class MeanFieldInference:
                 except TypeError:
                     sigma.append(priors[name].std)
 
-            p0 = sample_ellipsoid(p0, np.diag(sigma) / 100, size=nwalkers)
+            p0 = np.random.normal(p0, np.asarray(sigma) / 10, size=(nwalkers, ndim))
             for i, p in enumerate(p0):
                 if np.isneginf(logprior(p)):
                     p0[i] = prior_rvs()
 
         print("initial values for parameters are set")
-        _start = time_module.time()
-        _ = [logposterior(p) for p in p0]
-        _end = time_module.time()
-        print()
-        print(f"evaluation for initial values took {_end - _start:.0f} sec")
-        print("- adjust your expectations accordingly")
+        if "backend" not in kwargs:
+            filename = Path("gprn.h5")
+            if filename.exists():
+                raise FileExistsError(
+                    "gprn.h5 exists. Provide a new backend or backend=None."
+                )
+            kwargs["backend"] = backends.HDFBackend(str(filename))
+        sampler = EnsembleSampler(nwalkers, ndim, logposterior, **kwargs)
 
-        # Set up the backend
-        filename = "gprn.h5"
-        be = backends.HDFBackend(filename)
-        be.reset(nwalkers, ndim)
-
-        sampler = EnsembleSampler(nwalkers, ndim, logposterior, backend=be)
-
-        # track the average autocorrelation time estimate
-        index = 0
-        autocorr = np.empty(niter)
         old_tau = np.inf
 
         for sample in sampler.sample(p0, iterations=niter, progress=True):
             if sampler.iteration % 10 == 0:
                 print(sample.log_prob.max())
-            # check convergence every 100 steps
+            # Check convergence every ten steps.
             if sampler.iteration % 10:
                 continue
 
@@ -1051,8 +899,8 @@ class MeanFieldInference:
             # Using tol=0 means that we'll always get an estimate even
             # if it isn't trustworthy
             tau = sampler.get_autocorr_time(tol=0)
-            autocorr[index] = np.mean(tau)
-            index += 1
+            if not np.all(np.isfinite(tau) & (tau > 0)):
+                continue
 
             # Check convergence
             converged = np.all(tau * 100 < sampler.iteration)
@@ -1093,17 +941,16 @@ class MeanFieldInference:
             Predictive means and variances. When ``separate`` is true, also
             returns separate node and weight predictions.
         """
-        if nodes is None:
-            nodes = self.nodes
-        if weights is None:
-            weights = self.weights
-        if means is None:
-            means = self.means
-        if jitters is None:
-            jitters = self.jitters
-
-        if tstar is None:
-            tstar = self.time
+        nodes, weights, means, jitters = self._get_components(
+            nodes, weights, means, jitters
+        )
+        tstar = (
+            self.time
+            if tstar is None
+            else np.atleast_1d(np.asarray(tstar, dtype=float))
+        )
+        if (mu is None) != (var is None):
+            raise ValueError("Provide both mu and var")
 
         if mu is None and var is None:
             if self._mu is None and self._var is None:
@@ -1111,7 +958,8 @@ class MeanFieldInference:
             else:
                 mu, var = self._mu, self._var
 
-        muF, muW = self._u_to_fhatW(mu.flatten())
+        mu, var = np.asarray(mu), np.asarray(var)
+        muF, muW = self._u_to_fhatW(mu.ravel())
         if (
             self.variational_covariance is not None
             and np.array_equal(mu, self._mu)
@@ -1122,16 +970,13 @@ class MeanFieldInference:
             varF, varW = var[:1], var[1:]
         else:
             varF, varW = self._u_to_fhatW(var.flatten())
-        meanVal = self._mean(means, tstar)
-        meanVal = np.array(np.array_split(meanVal, self.p))
-        y = np.concatenate(self.y) - self._mean(means)
-        y = np.array(np.array_split(y, self.p))
+        meanVal = self._mean(means, tstar).reshape(self.p, -1)
+        gpObj = gaussian_process.GaussianProcess(self.time, self.y[0], self.yerr[0])
         weights = np.array(weights).reshape(self.q, self.p)
         jitt2 = np.array(jitters) ** 2
         nPred, nVar = [], []
         wPred, wVar = [], []
         for q in range(self.q):
-            gpObj = gaussian_process.GaussianProcess(self.time, muF[:, q, :])
             n, nv = gpObj.prediction(
                 nodes[q],
                 tstar,
@@ -1141,7 +986,6 @@ class MeanFieldInference:
             nPred.append(n)
             nVar.append(nv)
             for p in range(self.p):
-                gpObj = gaussian_process.GaussianProcess(self.time, muW[p, q, :])
                 w, wv = gpObj.prediction(
                     weights[q, p],
                     tstar,
@@ -1187,7 +1031,7 @@ class MeanFieldInference:
             mi, ma = self.time.min(), self.time.max()
             tptp = np.ptp(self.time)
             tstar = np.linspace(mi - 0.2 * tptp, ma + 0.2 * tptp, nn)
-
+        tstar = np.atleast_1d(np.asarray(tstar, dtype=float))
         aa, vv, bb = self.predict_from_variational_parameters(
             tstar=tstar, separate=True
         )
@@ -1203,17 +1047,3 @@ class MeanFieldInference:
     def plot_structure(self):  # pragma: no cover
         """Plot a graphical model structure (not currently implemented)."""
         raise NotImplementedError("GPRN structure plotting is not implemented")
-
-    ELBOcalc = calculate_elbo
-    ELBOaux = _calculate_elbo_terms
-    nELBO = negative_elbo
-    _Prediction = predict_from_variational_parameters
-    _KMatrix = _kernel_matrix
-    _tinyNuggetKMatrix = _tiny_nugget_kernel_matrix
-    _predictKMatrix = _predict_kernel_matrix
-    _sample_from_gp = _sample_from_kernel
-
-
-inference = MeanFieldInference
-comp_results = compare_results
-_cholNugget = _cholesky

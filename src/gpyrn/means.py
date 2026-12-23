@@ -16,8 +16,9 @@ __all__ = [
 
 def _output_means(means, outputs, training_time, time=None):
     """Evaluate means with linear terms centered on the training grid."""
-    if time is None:
-        time = training_time
+    time = (
+        training_time if time is None else np.atleast_1d(np.asarray(time, dtype=float))
+    )
 
     def evaluate(mean):
         if isinstance(mean, Linear):
@@ -56,14 +57,9 @@ class MeanFunction:
         msg = f"too few parameters for mean {self.__class__.__name__}"
         if len(p) < self.pars.size:
             raise ValueError(msg)
-        if len(p) > self.pars.size:
-            p = list(p)
-            self.pars = np.array(p[: self.pars.size], dtype=float)
-            for _ in range(self.pars.size):
-                p.pop(0)
-            return np.array(p)
-        else:
-            self.pars = p
+        n = self.pars.size
+        self.pars = np.array(p[:n], dtype=float)
+        return p[n:] if len(p) > n else None
 
     def __add__(self, b):
         return Sum(self, b)
@@ -78,38 +74,39 @@ class MeanFunction:
         return self.__mul__(b)
 
 
-class Sum(MeanFunction):
-    """Sum of two mean functions"""
+class _BinaryMean(MeanFunction):
+    """Common parameter handling for binary means."""
 
     def __init__(self, m1, m2):
         self.m1, self.m2 = m1, m2
-        if m1.__class__ == m2.__class__:
-            # if they are the same class, number the parameter names
-            param_names = []
-            for p in m1._param_names:
-                param_names.append(f"{p}1")
-            for p in m2._param_names:
-                param_names.append(f"{p}2")
-            self._param_names = tuple(param_names)
+        names = (*m1._param_names, *m2._param_names)
+        if len(set(names)) == len(names):
+            self._param_names = names
         else:
-            self._param_names = tuple(list(m1._param_names) + list(m2._param_names))
+            self._param_names = tuple(
+                f"{name}{i}"
+                for i, child in enumerate((m1, m2), 1)
+                for name in child._param_names
+            )
         self._parsize = m1._parsize + m2._parsize
         self.pars = np.r_[self.m1.pars, self.m2.pars]
 
+    def get_parameters(self):
+        """Read current values from both components."""
+        return np.r_[self.m1.get_parameters(), self.m2.get_parameters()]
+
     @_array_input
     def set_parameters(self, p):
-        msg = f"too few parameters for mean {self.__class__.__name__}"
+        """Update both means and return unused values."""
         if len(p) < self.pars.size:
-            raise ValueError(msg)
-        if len(p) > self.pars.size:
-            self.pars = np.array(p[: self.pars.size], dtype=float)
-            p = self.m1.set_parameters(p)
-            p = self.m2.set_parameters(p)
-            return p
-        else:
-            self.pars = p
-            p = self.m1.set_parameters(p)
-            p = self.m2.set_parameters(p)
+            raise ValueError(f"too few parameters for mean {self.__class__.__name__}")
+        remaining = self.m2.set_parameters(self.m1.set_parameters(p))
+        self.pars = self.get_parameters()
+        return remaining
+
+
+class Sum(_BinaryMean):
+    """Sum of two mean functions."""
 
     def __repr__(self):
         return "{0} + {1}".format(self.m1, self.m2)
@@ -119,29 +116,8 @@ class Sum(MeanFunction):
         return self.m1(t) + self.m2(t)
 
 
-class Product(MeanFunction):
-    """Product of two mean functions"""
-
-    def __init__(self, m1, m2):
-        self.m1, self.m2 = m1, m2
-        self._param_names = tuple(list(m1._param_names) + list(m2._param_names))
-        self._parsize = m1._parsize + m2._parsize
-        self.pars = np.r_[self.m1.pars, self.m2.pars]
-
-    @_array_input
-    def set_parameters(self, p):
-        msg = f"too few parameters for mean {self.__class__.__name__}"
-        if len(p) < self.pars.size:
-            raise ValueError(msg)
-        if len(p) > self.pars.size:
-            self.pars = np.array(p[: self.pars.size], dtype=float)
-            p = self.m1.set_parameters(p)
-            p = self.m2.set_parameters(p)
-            return p
-        else:
-            self.pars = p
-            p = self.m1.set_parameters(p)
-            p = self.m2.set_parameters(p)
+class Product(_BinaryMean):
+    """Product of two mean functions."""
 
     def __repr__(self):
         return "{0} * {1}".format(self.m1, self.m2)
@@ -172,7 +148,7 @@ class Constant(MeanFunction):
 
 class MultiConstant(MeanFunction):
     """
-    Contant mean function for multiple instruments
+    Constant mean function for multiple instruments
 
     Args:
         offsets: Values of the between-instrument offsets and the average
@@ -186,13 +162,27 @@ class MultiConstant(MeanFunction):
     _parsize = 0
 
     def __init__(self, offsets: np.ndarray, obsid: np.ndarray, time: np.ndarray):
-        self.obsid = obsid
-        self.time = time
-        self._parsize = (np.ediff1d(obsid) == 1).sum() + 1
-        self.ii = obsid.astype(int) - 1
-
-        if isinstance(offsets, float):
-            offsets = [offsets]
+        self.obsid = np.asarray(obsid)
+        self.time = np.asarray(time, dtype=float)
+        if (
+            not self.time.size
+            or self.time.ndim != 1
+            or self.obsid.shape != self.time.shape
+            or not np.isfinite(self.time).all()
+        ):
+            raise ValueError("Provide matching instrument IDs and finite times")
+        ids = np.unique(self.obsid)
+        self._parsize = ids.size
+        if not np.array_equal(ids, np.arange(1, ids.size + 1)):
+            raise ValueError("Instrument IDs must be consecutive and one-based")
+        self.ii = self.obsid.astype(int) - 1
+        offsets = np.atleast_1d(offsets)
+        order = np.argsort(self.time, kind="stable")
+        times = self.time[order]
+        labels = self.ii[order]
+        changes = np.flatnonzero(np.diff(labels)) + 1
+        self._boundaries = (times[changes - 1] + times[changes]) / 2
+        self._labels = labels[np.r_[0, changes]]
 
         msg = "wrong number of parameters, "
         msg += f"expected {self._parsize} got {len(offsets)}"
@@ -204,24 +194,19 @@ class MultiConstant(MeanFunction):
         self._param_names += ["mean"]
 
     def time_bins(self):
-        _1 = self.time[np.ediff1d(self.obsid, 0, None) != 0]
-        _2 = self.time[np.ediff1d(self.obsid, None, 0) != 0]
-        offset_times = np.mean((_1, _2), axis=0)
-        return np.sort(np.r_[self.time[0], offset_times])
+        """Return the first time and midpoints between instrument changes."""
+        return np.r_[self.time.min(), self._boundaries]
 
     @_array_input
     def __call__(self, t):
         offsets, c = self.pars[:-1], self.pars[-1]
         offsets = np.pad(offsets, (0, 1))
 
-        if t.size == self.time.size:
+        if np.array_equal(t, self.time):
             ii = self.ii
         else:
-            time_bins = self.time_bins()
-            ii = np.digitize(t, time_bins) - 1
-
-        m = np.full_like(t, c) + np.take(offsets, ii)
-        return m
+            ii = self._labels[np.searchsorted(self._boundaries, t, side="right")]
+        return c + offsets[ii]
 
 
 class Linear(MeanFunction):
@@ -259,7 +244,7 @@ class Parabola(MeanFunction):
         intercept: The intercept
     """
 
-    _param_names = ("slope", "intercept", "quadratic")
+    _param_names = ("quadratic", "slope", "intercept")
     _parsize = 3
 
     def __init__(self, quad: float, slope: float, intercept: float):
@@ -314,6 +299,3 @@ class Sine(MeanFunction):
     def __call__(self, t):
         A, P, φ = self.pars
         return A * np.sin((2 * np.pi * t / P) + φ)
-
-
-meanFunction = MeanFunction

@@ -112,12 +112,12 @@ def test_mixture_bound_and_optimization(p, q, k):
             for b, s in zip(mu, var)
         ]
         expected += (joint - np.log(np.mean(overlaps))) / k
-    assert model.ELBOaux(*components, mu, var[:, None]) == pytest.approx(
+    assert model._calculate_elbo_terms(*components, mu, var[:, None]) == pytest.approx(
         expected, abs=1e-8
     )
     bound, m, v = model.update_mu_and_var(*components, mu, var[:, None], iterations=10)
     assert bound > expected
-    assert bound == pytest.approx(model.ELBOaux(*components, m, v))
+    assert bound == pytest.approx(model._calculate_elbo_terms(*components, m, v))
     assert m.shape == mu.shape and v.shape == (k, 1) and np.all(v > 0)
     assert np.isfinite(model.calculate_elbo(*components, iterations=2)[0])
 
@@ -158,7 +158,7 @@ def test_isotropic_single_component_entropy_gap():
     y = model.y - model._mean(offsets).reshape(model.y.shape)
     like = model._expectedLogLike(y, jitter**2, F, f, W, w)
     exact = prior + like + model._entropy(F, W)
-    bound = mixture.ELBOaux(*components, mu, np.array([[v]]))
+    bound = mixture._calculate_elbo_terms(*components, mu, np.array([[v]]))
     assert exact - bound == pytest.approx(0.5 * model.d * (1 - np.log(2)))
 
 

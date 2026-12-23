@@ -5,6 +5,7 @@ from math import log, sqrt
 
 import numpy as np
 import scipy.stats
+from scipy.special import logsumexp
 
 
 # Taken from https://github.com/exord/bayev
@@ -40,111 +41,30 @@ def compute_perrakis_estimate(
     References:
         Perrakis et al. (2014; arXiv:1311.0674).
     """
-    print("Estimating evidence...")
-    if errorestimation:
-        initial_sample = marginal_sample
-    marginal_sample = make_marginal_samples(marginal_sample, nsamples)
-    if not isinstance(marginal_sample, np.ndarray):
-        marginal_sample = np.array(marginal_sample)
-    number_parameters = marginal_sample.shape[1]
-    marginal_posterior_density = np.zeros(marginal_sample.shape)
-    for parameter_index in range(number_parameters):
-        x = marginal_sample[:, parameter_index]
-        marginal_posterior_density[:, parameter_index] = estimate_density(
-            x, method=densityestimation, **kwargs
-        )
-    prod_marginal_densities = marginal_posterior_density.prod(axis=1)
-    log_prior = lnpriorfunc(marginal_sample, *lnpriorargs)
-    log_likelihood = lnlikefunc(marginal_sample, *lnlikeargs)
-    cond = log_likelihood != 0
-    log_summands = (
-        log_likelihood[cond] + log_prior[cond] - np.log(prod_marginal_densities[cond])
+
+    def estimate(sample):
+        draws = make_marginal_samples(sample, nsamples)
+        log_density = np.zeros(len(draws))
+        for column in draws.T:
+            density = estimate_density(column, method=densityestimation, **kwargs)
+            if np.any(density <= 0) or not np.isfinite(density).all():
+                raise ValueError("Marginal densities must be positive and finite")
+            log_density += np.log(density)
+        prior = np.asarray(lnpriorfunc(draws, *lnpriorargs))
+        likelihood = np.asarray(lnlikefunc(draws, *lnlikeargs))
+        if any(x.shape not in ((), log_density.shape) for x in (prior, likelihood)):
+            raise ValueError("Expected one log density per sample")
+        return logsumexp(likelihood + prior - log_density) - log(len(draws))
+
+    result = estimate(marginal_sample)
+    if not errorestimation:
+        return result
+    if len(marginal_sample) < 2:
+        raise ValueError("At least two samples required for error estimation")
+    batches = np.array_split(
+        marginal_sample, min(10, max(2, len(marginal_sample) // 2))
     )
-    perr = logsumexp(log_summands) - log(len(log_summands))
-    # error estimation
-    K = 10
-    if errorestimation:
-        batchSize = initial_sample.shape[0] // K
-        meanErr = [
-            _estimate_perrakis_error(
-                initial_sample[0:batchSize, :],
-                lnlikefunc,
-                lnpriorfunc,
-                nsamples=nsamples,
-                densityestimation=densityestimation,
-            )
-        ]
-        for i in range(K):
-            meanErr.append(
-                _estimate_perrakis_error(
-                    initial_sample[i * batchSize : (i + 1) * batchSize, :],
-                    lnlikefunc,
-                    lnpriorfunc,
-                    nsamples=nsamples,
-                    densityestimation=densityestimation,
-                )
-            )
-        stdErr = np.std(meanErr)
-        meanErr = np.mean(meanErr)
-        print(perr, stdErr)
-        return perr, stdErr
-    return perr
-
-
-def _estimate_perrakis_error(
-    marginal_samples,
-    lnlikefunc,
-    lnpriorfunc,
-    nsamples=1000,
-    densityestimation="histogram",
-    errorestimation=False,
-):
-    """Estimate the uncertainty of the Perrakis evidence estimator."""
-    return compute_perrakis_estimate(
-        marginal_samples,
-        lnlikefunc,
-        lnpriorfunc,
-        nsamples=nsamples,
-        densityestimation=densityestimation,
-        errorestimation=errorestimation,
-    )
-
-
-def _estimate_error(
-    marginal_sample,
-    lnlikefunc,
-    lnpriorfunc,
-    nsamples=300,
-    densityestimation="histogram",
-    **kwargs,
-):
-    """Estimate evidence uncertainty from reshuffled marginal samples."""
-    print("Estimating evidence error...")
-    marginal_sample = make_marginal_samples(marginal_sample, nsamples)
-    if not isinstance(marginal_sample, np.ndarray):
-        marginal_sample = np.array(marginal_sample)
-    number_parameters = marginal_sample.shape[1]
-    # Estimate marginal posterior density for each parameter.
-    marginal_posterior_density = np.zeros(marginal_sample.shape)
-    for parameter_index in range(number_parameters):
-        # Extract samples for this parameter.
-        x = marginal_sample[:, parameter_index]
-        # Estimate density with method "densityestimation".
-        marginal_posterior_density[:, parameter_index] = estimate_density(
-            x, method=densityestimation, **kwargs
-        )
-    # Compute produt of marginal posterior densities for all parameters
-    prod_marginal_densities = marginal_posterior_density.prod(axis=1)
-    # Compute lnprior and likelihood in marginal sample.
-    log_prior = lnpriorfunc(marginal_sample)
-    log_likelihood = lnlikefunc(marginal_sample)
-    # Mask values with zero likelihood (a problem in lnlike)
-    cond = log_likelihood != 0
-    log_summands = (
-        log_likelihood[cond] + log_prior[cond] - np.log(prod_marginal_densities[cond])
-    )
-    perr = logsumexp(log_summands) - log(len(log_summands))
-    return perr
+    return result, np.std([estimate(batch) for batch in batches])
 
 
 def estimate_density(x, method="histogram", **kwargs):
@@ -159,6 +79,11 @@ def estimate_density(x, method="histogram", **kwargs):
     Returns:
         Density estimates at the sample points.
     """
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 1 or not x.size or not np.isfinite(x).all():
+        raise ValueError("Expected a finite nonempty vector")
+    if method in ("normal", "kde") and np.ptp(x) == 0:
+        raise ValueError("Density estimation requires nonconstant samples")
     nbins = kwargs.pop("nbins", 100)
     if method == "normal":
         # Approximate each parameter distribution by a normal.
@@ -170,12 +95,8 @@ def estimate_density(x, method="histogram", **kwargs):
         # Approximate each parameter distribution based on the histogram
         density, bin_edges = np.histogram(x, nbins, density=True)
         # Find to which bin each element corresponds
-        density_indexes = np.searchsorted(bin_edges, x, side="left")
-        # Correct to avoid index zero from being assiged to last element
-        density_indexes = np.where(
-            density_indexes > 0, density_indexes, density_indexes + 1
-        )
-        return density[density_indexes - 1]
+        return density[np.searchsorted(bin_edges[1:-1], x, side="right")]
+    raise ValueError(f"Unknown density method: {method}")
 
 
 def make_marginal_samples(joint_samples, nsamples=None):
@@ -189,24 +110,19 @@ def make_marginal_samples(joint_samples, nsamples=None):
     Returns:
         Marginal samples with each parameter independently shuffled.
     """
-    if nsamples > len(joint_samples) or nsamples is None:
+    joint_samples = np.asarray(joint_samples)
+    if joint_samples.ndim != 2 or not joint_samples.size:
+        raise ValueError("Expected a nonempty sample matrix")
+    if nsamples is None or nsamples > len(joint_samples):
         nsamples = len(joint_samples)
+    if nsamples < 1:
+        raise ValueError("nsamples must be positive")
     marginal_samples = joint_samples[-nsamples:, :].copy()
     number_parameters = marginal_samples.shape[-1]
     # Reshuffle joint posterior samples to obtain _marginal_ posterior samples
     for parameter_index in range(number_parameters):
         random.shuffle(marginal_samples[:, parameter_index])
     return marginal_samples
-
-
-def logsumexp(log_summands):
-    """Compute the logarithm of a sum of exponentials."""
-    a = np.inf
-    x = log_summands.copy()
-    while a == np.inf or a == -np.inf or np.isnan(a):
-        a = x[0] + np.log(1 + np.sum(np.exp(x[1:] - x[0])))
-        random.shuffle(x)
-    return a
 
 
 def compute_harmonic_mean(
@@ -228,21 +144,21 @@ def compute_harmonic_mean(
     References:
         Kass & Raftery (1995), JASA 90(430), 773-795.
     """
-    if len(lnlike_post) == 0 and posterior_sample is not None:
-        samplesize = kwargs.pop("size", len(posterior_sample))
-        if samplesize < len(posterior_sample):
-            posterior_subsample = np.random.choice(
-                posterior_sample, size=samplesize, replace=False
-            )
-        else:
-            posterior_subsample = posterior_sample.copy()
-        # Compute log likelihood in posterior sample.
-        log_likelihood = lnlikefunc(posterior_subsample, *lnlikeargs)
-    elif len(lnlike_post) > 0:
-        samplesize = kwargs.pop("size", len(lnlike_post))
-        log_likelihood = np.random.choice(lnlike_post, size=samplesize, replace=False)
-    hme = -logsumexp(-log_likelihood) + log(len(log_likelihood))
-    return hme
+    evaluate = len(lnlike_post) == 0
+    if evaluate and (posterior_sample is None or lnlikefunc is None):
+        raise ValueError("Provide log likelihoods or samples and a likelihood function")
+    sample = np.asarray(posterior_sample if evaluate else lnlike_post)
+    size = kwargs.pop("size", len(sample))
+    if not 0 < size <= len(sample):
+        raise ValueError("Invalid subsample size")
+    if size < len(sample):
+        sample = sample[np.random.choice(len(sample), size=size, replace=False)]
+    values = np.asarray(
+        lnlikefunc(sample, *lnlikeargs) if evaluate else sample, dtype=float
+    )
+    if values.shape != (size,):
+        raise ValueError("Expected one log likelihood per sample")
+    return log(size) - logsumexp(-values)
 
 
 def run_harmonic_mean_mc(log_likelihood, nmc, samplesize):
@@ -273,8 +189,9 @@ def compute_chib_jeliazkov_estimate(
         lnpriorfunc: Function that evaluates log prior densities.
         param_post: One-dimensional posterior parameter sample used to select
             the fixed point.
-        nsamples: Number of proposal samples to draw.
-        qprob: Proposal distribution with callable ``pdf`` and ``rvs`` methods.
+        nsamples: Number of proposals to draw.
+        qprob: Symmetric random-walk proposal centered at the fixed point,
+            with callable pdf and rvs methods.
             When omitted, a multivariate Gaussian proposal is fitted.
         lnlikeargs: Extra positional arguments for ``lnlikefunc``.
         lnpriorargs: Extra positional arguments for ``lnpriorfunc``.
@@ -293,29 +210,21 @@ def compute_chib_jeliazkov_estimate(
         Association, 96(453).
     """
     # Find fixed point on which to estimate posterior ordinate.
-    if lnlike_post is not None:
-        # Pass values of log(likelihood) in posterior sample.
-        arg_fp = [
-            lnlike_post,
-        ]
-    else:
-        # Pass function that computes log(likelihood).
-        arg_fp = [
-            lnlikefunc,
-        ]
-    if lnlike_post is not None:
-        # Pass values of log(prior) in posterior sample.
-        arg_fp.append(lnprior_post)
-    else:
-        # Pass function that computes log(prior).
-        arg_fp.append(lnpriorfunc)
+    posterior_sample = np.asarray(posterior_sample)
+    if posterior_sample.ndim != 2 or not posterior_sample.size or nsamples < 1:
+        raise ValueError("Provide a sample matrix and positive proposal count")
+    if lnlike_post is None:
+        lnlike_post = lnlikefunc(posterior_sample, *lnlikeargs)
+    if lnprior_post is None:
+        lnprior_post = lnpriorfunc(posterior_sample, *lnpriorargs)
+    lnlike_post, lnprior_post = np.asarray(lnlike_post), np.asarray(lnprior_post)
+    if (
+        lnlike_post.shape != (len(posterior_sample),)
+        or lnprior_post.shape != lnlike_post.shape
+    ):
+        raise ValueError("Expected one log likelihood and prior per sample")
     fp, lnpost0 = get_fixed_point(
-        posterior_sample,
-        param_post,
-        lnlikefunc,
-        lnpriorfunc,
-        lnlikeargs=lnlikeargs,
-        lnpriorargs=lnpriorargs,
+        posterior_sample, param_post, lnlike_post, lnprior_post
     )
     # If proposal distribution is not given, define as multivariate Gaussian.
     if qprob is None:
@@ -332,23 +241,24 @@ def compute_chib_jeliazkov_estimate(
             if not callable(att):
                 raise TypeError("{} method of qprob is not callable".format(method))
     # Compute proposal density in posterior sample
-    q_post = qprob.pdf(posterior_sample)
-    # If likelihood over posterior sample is not given, compute it
-    if lnlike_post is None:
-        lnlike_post = lnlikefunc(posterior_sample, *lnlikeargs)
-    # Idem for prior
-    if lnprior_post is None:
-        lnprior_post = lnpriorfunc(posterior_sample, *lnpriorargs)
+    if hasattr(qprob, "logpdf"):
+        q_post = qprob.logpdf(posterior_sample)
+    else:
+        with np.errstate(divide="ignore"):
+            q_post = np.log(qprob.pdf(posterior_sample))
+    q_post = np.asarray(q_post).reshape(len(posterior_sample))
     # Compute Metropolis ratio with respect to fixed point over posterior sample
     lnalpha_post = metropolis_ratio(lnprior_post + lnlike_post, lnpost0)
     # Sample from the proposal distribution with respect to fixed point
-    proposal_sample = qprob.rvs(nsamples)
-    # Compute likelihood and prior on proposal_sample
-    lnprior_prop = lnpriorfunc(proposal_sample, *lnpriorargs)
+    proposal_sample = np.asarray(qprob.rvs(nsamples)).reshape(
+        nsamples, posterior_sample.shape[1]
+    )
+    lnprior_prop = np.asarray(
+        lnpriorfunc(proposal_sample, *lnpriorargs), dtype=float
+    ).reshape(nsamples)
     if np.all(lnprior_prop == -np.inf):
         raise ValueError(
-            "All samples from proposal density have zero prior"
-            "probability. Increase nsample."
+            "All proposal samples have zero prior probability. Increase nsamples."
         )
     # Now compute likelihood only on the samples where prior != 0.
     lnlike_prop = np.full_like(lnprior_prop, -np.inf)
@@ -377,13 +287,10 @@ def metropolis_ratio(lnpost0, lnpost1):
     Raises:
         ValueError: If iterable inputs have different lengths.
     """
-    if (
-        hasattr(lnpost0, "__iter__")
-        and hasattr(lnpost1, "__iter__")
-        and len(lnpost0) != len(lnpost1)
-    ):
-        raise ValueError("lnpost0 and lnpost1 have different lenghts.")
-    return np.minimum(lnpost1 - lnpost0, 0.0)
+    start, end = np.asarray(lnpost0), np.asarray(lnpost1)
+    if start.ndim and end.ndim and start.shape != end.shape:
+        raise ValueError("lnpost0 and lnpost1 have different shapes.")
+    return np.minimum(end - start, 0.0)
 
 
 def get_fixed_point(
@@ -408,6 +315,9 @@ def get_fixed_point(
     """
     if param_post is not None:
         # Use median of param_post as fixed point.
+        param_post = np.asarray(param_post)
+        if param_post.shape != (len(posterior_samples),):
+            raise ValueError("Expected one fixed-point coordinate per sample")
         param0 = np.median(param_post)
         # Find argument closest to median.
         ind0 = np.argmin(np.abs(param_post - param0))
@@ -436,11 +346,3 @@ def get_fixed_point(
             lnprior0 = lnprior(fixed_point, *lnpriorargs)
         return fixed_point, lnlike0 + lnprior0
     raise NotImplementedError
-
-
-_perrakis_error = _estimate_perrakis_error
-_errorCalc = _estimate_error
-log_sum = logsumexp
-compute_harmonicmean = compute_harmonic_mean
-run_hme_mc = run_harmonic_mean_mc
-compute_cj_estimate = compute_chib_jeliazkov_estimate

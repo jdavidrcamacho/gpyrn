@@ -11,8 +11,8 @@ def test_gaussian_process_initializes_default_and_explicit_errors():
     default = GaussianProcess(time, y)
     explicit = GaussianProcess(time, y, yerr=np.array([0.1, 0.2]))
 
-    assert np.allclose(default.yerr, 1e-12 * np.eye(2))
-    assert np.allclose(default.yerr2, (1e-12 * np.eye(2)) ** 2)
+    assert np.array_equal(default.yerr, np.full(2, 1e-12))
+    assert np.array_equal(default.yerr2, default.yerr**2)
     assert np.allclose(explicit.yerr, [0.1, 0.2])
     assert np.allclose(explicit.yerr2, [0.01, 0.04])
 

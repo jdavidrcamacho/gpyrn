@@ -42,6 +42,16 @@ def semi_amplitude(
     Returns:
         Semi-amplitude K in m/s.
     """
+    if (
+        not np.isfinite([period, Mstar, Mplanet, ecc]).all()
+        or period <= 0
+        or Mstar <= 0
+        or Mplanet < 0
+        or not 0 <= ecc < 1
+    ):
+        raise ValueError(
+            "Expected positive period and stellar mass, non-negative planet mass and 0 <= ecc < 1"
+        )
     per = float(np.power(1 / period, 1 / 3))
     Pmass = Mplanet / 1
     Smass = float(np.power(1 / Mstar, 2 / 3))
@@ -77,27 +87,29 @@ def keplerian(
     if t is None:
         raise ValueError("t must be provided")
     # mean anomaly
-    if phi is None:
-        mean_anom = [2 * np.pi * (x1 - T) / P for x1 in t]
+    times = np.asarray(t, dtype=float)
+    if times.ndim != 1 or not times.size or not np.isfinite(times).all():
+        raise ValueError("Provide a finite nonempty time vector")
+    if (
+        P <= 0
+        or not 0 <= e < 1
+        or not np.isfinite([P, K, e, w, T, gamma, 0 if phi is None else phi]).all()
+    ):
+        raise ValueError("Expected finite orbital parameters with P > 0 and 0 <= e < 1")
+    if phi is not None:
+        T = times[0] - P * phi / (2 * np.pi)
+    M = (2 * np.pi * (times - T) / P + np.pi) % (2 * np.pi) - np.pi
+    # A signed initial offset keeps Newton's iteration stable at high eccentricity.
+    E = M + 0.85 * e * np.sign(M)
+    for _ in range(64):
+        step = (E - e * np.sin(E) - M) / (1 - e * np.cos(E))
+        E -= step
+        if np.max(np.abs(step)) < 1e-13:
+            break
     else:
-        T = t[0] - (P * phi) / (2.0 * np.pi)
-        mean_anom = [2 * np.pi * (x1 - T) / P for x1 in t]
-    # eccentric anomaly -> E0=M + e*sin(M) + 0.5*(e**2)*sin(2*M)
-    E0 = [x + e * np.sin(x) + 0.5 * (e**2) * np.sin(2 * x) for x in mean_anom]
-    # mean anomaly -> M0=E0 - e*sin(E0)
-    M0 = [x - e * np.sin(x) for x in E0]
-    i = 0
-    while i < 1000:
-        # [x + y for x, y in zip(first, second)]
-        calc_aux = [x2 - y for x2, y in zip(mean_anom, M0)]
-        E1 = [x3 + y / (1 - e * np.cos(x3)) for x3, y in zip(E0, calc_aux)]
-        M1 = [x4 - e * np.sin(x4) for x4 in E0]
-        i += 1
-        E0 = E1
-        M0 = M1
-    nu = [2 * np.arctan(np.sqrt((1 + e) / (1 - e)) * np.tan(x5 / 2)) for x5 in E0]
-    RV = [gamma + K * (e * np.cos(w) + np.cos(w + x6)) for x6 in nu]  # m/s
-    return t, RV
+        raise RuntimeError("Kepler solver failed to converge")
+    nu = np.arctan2(np.sqrt(1 - e**2) * np.sin(E), np.cos(E) - e)
+    return t, (gamma + K * (e * np.cos(w) + np.cos(w + nu))).tolist()
 
 
 def phase_fold(t: Array, y: Array, yerr: Array | None, period: float):
@@ -114,11 +126,19 @@ def phase_fold(t: Array, y: Array, yerr: Array | None, period: float):
         A tuple containing the sorted phase, measurements, and uncertainties.
     """
     # divide the time by the period to convert to phase
-    foldtimes = t / period
-    # remove the whole number part of the phase
-    foldtimes = foldtimes % 1
+    t, y = np.asarray(t), np.asarray(y)
+    if (
+        t.ndim != 1
+        or not t.size
+        or y.shape != t.shape
+        or (yerr is not None and np.shape(yerr) != t.shape)
+    ):
+        raise ValueError("Provide matching nonempty vectors")
+    if period <= 0 or not np.isfinite(period):
+        raise ValueError("Period must be positive and finite")
+    foldtimes = (t / period) % 1
     if yerr is None:
-        yerr = 0 * y
+        yerr = np.zeros_like(y)
     # sort everything
     phase, folded_y, folded_yerr = zip(*sorted(zip(foldtimes, y, yerr)))
     return phase, folded_y, folded_yerr
@@ -216,19 +236,15 @@ def multivariate_normal_logpdf(r, c, method="cholesky"):
         The multivariate-normal log density at ``r``.
     """
     # Compute normalization factor used for all methods.
-    kk = len(r) * np.log(2 * np.pi)
-    if method == "cholesky":
-        # Use Cholesky decomposition of covariance.
-        cho, lower = cho_factor(c)
-        alpha = cho_solve((cho, lower), r)
-        return -0.5 * (kk + np.dot(r, alpha) + 2 * np.sum(np.log(np.diag(cho))))
-    if method == "solve":
-        # Use slogdet and solve
-        sign, d = np.linalg.slogdet(c)
-        if sign <= 0:
-            raise np.linalg.LinAlgError("covariance matrix must be positive definite")
-        alpha = np.linalg.solve(c, r)
-        return -0.5 * (kk + np.dot(r, alpha) + d)
+    if method not in ("cholesky", "solve"):
+        raise ValueError("method must be 'cholesky' or 'solve'")
+    c, r = np.asarray(c), np.asarray(r)
+    if r.ndim != 1 or c.shape != (r.size, r.size) or not np.allclose(c, c.T):
+        raise ValueError("Expected residual vector and symmetric covariance")
+    factor = cho_factor(c)
+    alpha = cho_solve(factor, r) if method == "cholesky" else np.linalg.solve(c, r)
+    logdet = 2 * np.log(np.diag(factor[0])).sum()
+    return -0.5 * (r.size * np.log(2 * np.pi) + r @ alpha + logdet)
 
 
 def rms(array):
@@ -267,22 +283,18 @@ def anderson_darling_test(r):
         r: Residuals to test.
 
     Returns:
-        The SciPy test result and a compact label with the largest exceeded
-        significance level.
+        The SciPy result and a label with the interpolated p-value or, on
+        older versions of SciPy, the tightest available significance bound.
     """
+    from inspect import signature
     from scipy.stats import anderson
 
+    if "method" in signature(anderson).parameters:
+        result = anderson(r, method="interpolate")
+        return result, f"A-D: p={result.pvalue:.3g}"
     result = anderson(r)
     s = result.significance_level[result.statistic > result.critical_values]
     if s.size == 0:
-        return result, f"A-D: {result.significance_level[-1]:.0f}%"
+        return result, f"A-D: p >= {result.significance_level.max():g}%"
     else:
-        return result, f"A-D: {s.max():.0f}%"
-
-
-phase_folding = phase_fold
-truncCauchy_rvs = truncated_cauchy_rvs
-invGamma = inverse_gamma_from_bounds
-log_sum = logsumexp
-multivariate_normal = multivariate_normal_logpdf
-wrms = weighted_rms
+        return result, f"A-D: p < {s.min():g}%"

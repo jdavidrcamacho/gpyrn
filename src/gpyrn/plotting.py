@@ -12,10 +12,13 @@ def equal_y_axis(ax):
 
 
 def plot_prediction(gprn, nn=1000, tstar=None, over=0.2, title=None):
+    """Plot each output, residuals, weights and shared latent nodes."""
     if tstar is None:
         mi, ma = gprn.time.min(), gprn.time.max()
         tptp = np.ptp(gprn.time)
         tstar = np.linspace(mi - over * tptp, ma + over * tptp, nn)
+    else:
+        tstar = np.atleast_1d(np.asarray(tstar, dtype=float))
 
     a, v = gprn.predict_from_variational_parameters()
     aa, vv, bb = gprn.predict_from_variational_parameters(tstar=tstar, separate=True)
@@ -35,20 +38,11 @@ def plot_prediction(gprn, nn=1000, tstar=None, over=0.2, title=None):
             ["pred2", "d2"],
             ["resid2", "d2"],
         ]
-    elif gprn.p == 3:
-        layout = [
-            ["node", "node"],
-            ["node", "node"],
-            ["pred1", "d1"],
-            ["pred1", "d1"],  # ['pred1', 'd1'],
-            ["resid1", "d1"],
-            ["pred2", "d2"],
-            ["pred2", "d2"],  # ['pred2', 'd2'],
-            ["resid2", "d2"],
-            ["pred3", "d3"],
-            ["pred3", "d3"],  # ['pred3', 'd3'],
-            ["resid3", "d3"],
-        ]
+    else:
+        layout = [["node", "node"]] * 2
+        for index in range(1, gprn.p + 1):
+            layout.extend([[f"pred{index}", f"d{index}"]] * 2)
+            layout.append([f"resid{index}", f"d{index}"])
 
     fig = plt.figure(constrained_layout=False, figsize=(10, 4 * gprn.p))
     if title is not None:
@@ -56,7 +50,7 @@ def plot_prediction(gprn, nn=1000, tstar=None, over=0.2, title=None):
 
     axs = fig.subplot_mosaic(layout)
 
-    means = []
+    means = gprn._mean(gprn.means, tstar).reshape(gprn.p, -1)
     for i in range(gprn.p):
         axs[f"pred{i + 1}"].set(xlabel="", ylabel=f"y{i + 1}")
         axs[f"pred{i + 1}"].errorbar(gprn.time, gprn.y[i], gprn.yerr[i], fmt="ok", ms=2)
@@ -77,10 +71,6 @@ def plot_prediction(gprn, nn=1000, tstar=None, over=0.2, title=None):
         equal_y_axis(axs[f"resid{i + 1}"])
         axs[f"resid{i + 1}"].set_ylabel("residuals")
 
-        try:
-            means.append(gprn.means[i](tstar))
-        except TypeError:
-            means.append(np.zeros_like(tstar))
         # axs[f'pred{i+1}'].plot(tstar, means[-1], ls='--')
 
     for i in range(gprn.p):
@@ -113,13 +103,10 @@ def plot_prediction(gprn, nn=1000, tstar=None, over=0.2, title=None):
         plt.setp(axs[f"pred{i + 1}"].get_xticklabels(), visible=False)
         plt.setp(axs[f"resid{i + 1}"].get_xticklabels(), visible=False)
         plt.setp(axs[f"d{i + 1}"].get_xticklabels(), visible=False)
-    try:
-        plt.setp(axs[f"pred{i + 2}"].get_xticklabels(), visible=False)
-    except KeyError:
-        pass
+    plt.setp(axs[f"pred{gprn.p}"].get_xticklabels(), visible=False)
 
     for ax in axs.values():
-        ax.axvspan(gprn.time[0], gprn.time[-1], color="k", alpha=0.05, zorder=-1)
+        ax.axvspan(gprn.time.min(), gprn.time.max(), color="k", alpha=0.05, zorder=-1)
 
     fig.tight_layout()
 

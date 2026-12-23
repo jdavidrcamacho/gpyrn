@@ -1,15 +1,37 @@
 """Gaussian-process helper used for component predictions."""
 
+from copy import deepcopy
+
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
 
 from . import kernels
 
 
-def training_covariance(kernel, time):
+def _observations(time, args):
+    """Validate shared times and paired measurement/error vectors."""
+    time = np.asarray(time, dtype=float)
+    if not len(args) or len(args) % 2:
+        raise ValueError(
+            "Number of observed data arrays should be even: y1, y1error, ..."
+        )
+    if time.ndim != 1 or not time.size or not np.isfinite(time).all():
+        raise ValueError("Expected finite nonempty one-dimensional times")
+    if any(np.shape(a) != time.shape for a in args):
+        raise ValueError("Output arrays should all have the same dimensions as time")
+    data = np.asarray(args, dtype=float)
+    if not np.isfinite(data).all() or np.any(data[1::2] < 0):
+        raise ValueError("Expected finite measurements and non-negative errors")
+    return time, data[::2], data[1::2]
+
+
+def training_covariance(kernel, time, nugget=1e-6):
     """Use the same regularized training prior for fitting and conditioning."""
+    time = np.asarray(time, dtype=float)
     t1, t2 = time[:, None], time[None, :]
-    return kernels._evaluate(kernel, t1 - t2, t1, t2) + 1e-6 * np.eye(time.size)
+    matrix = kernels._evaluate(kernel, t1 - t2, t1, t2)
+    matrix[np.diag_indices(time.size)] += nugget
+    return matrix
 
 
 class GaussianProcess:
@@ -22,29 +44,20 @@ class GaussianProcess:
     """
 
     def __init__(self, time, y, yerr=None):
-        self.time = time  # time
-        self.y = y  # measurements
+        self.time = np.asarray(time, dtype=float)
         if yerr is None:
-            self.yerr = 1e-12 * np.identity(self.time.size)
-        else:
-            self.yerr = np.array(yerr)  # measurements errors
+            yerr = np.full(self.time.shape, 1e-12)
+        _, values, errors = _observations(self.time, (y, yerr))
+        self.y, self.yerr = values[0], errors[0]
         self.yerr2 = self.yerr**2
 
     def _kernel_pars(self, kernel):
-        """Returns a kernel parameters"""
-        return kernel.pars
+        """Read the current kernel parameters."""
+        return kernel.get_parameters()
 
     def _kernel_matrix(self, kernel, time):
-        """Returns a cov matrix when evaluating a given kernel at inputs time"""
-        t1 = time[:, None]
-        t2 = time[None, :]
-        r = t1 - t2
-        if getattr(kernel, "requires_absolute_times", False):
-            K = kernel(r, t1, t2)
-        else:
-            K = kernel(r)
-        K = K + 1.25e-12 * np.eye(time.size)
-        return K
+        """Evaluate the regularized covariance at the given times."""
+        return training_covariance(kernel, time, 1.25e-12)
 
     def _predict_kernel_matrix(self, kernel, time):
         """Build prediction-to-training cross-covariances."""
@@ -62,31 +75,11 @@ class GaussianProcess:
         Returns:
             Updated kernel instance.
         """
-        # if we are working with the sum of kernels
-        if isinstance(kernel, kernels.Sum):
-            k1_params = []
-            for i, j in enumerate(kernel.k1.pars):
-                k1_params.append(new_pars[i])
-            k2_params = []
-            for i, j in enumerate(kernel.k2.pars):
-                k2_params.append(new_pars[len(kernel.k1.pars) + i])
-            new_k1 = type(kernel.k1)(*k1_params)
-            new_k2 = type(kernel.k2)(*k2_params)
-            return new_k1 + new_k2
-        # if we are working with the product of kernels
-        elif isinstance(kernel, kernels.Multiplication):
-            k1_params = []
-            for i, _ in enumerate(kernel.k1.pars):
-                k1_params.append(new_pars[i])
-            k2_params = []
-            for j, _ in enumerate(kernel.k2.pars):
-                k2_params.append(new_pars[len(kernel.k1.pars) + j])
-            new_k = type(kernel.k1)(*k1_params) * type(kernel.k2)(*k2_params)
-            return new_k
-        # if we are working with a "single" kernel
-        else:
-            new_k = type(kernel)(*new_pars)
-            return new_k
+        if np.shape(new_pars) != kernel.get_parameters().shape:
+            raise ValueError("Expected one value per kernel parameter")
+        result = deepcopy(kernel)
+        result.set_parameters(new_pars)
+        return result
 
     def prediction(self, kernel, time, m, v):
         """Compute the conditional predictive distribution.
@@ -100,19 +93,28 @@ class GaussianProcess:
         Returns:
             Predictive mean and variance vectors.
         """
+        time = np.atleast_1d(np.asarray(time, dtype=float))
+        m, v = np.asarray(m, dtype=float), np.asarray(v, dtype=float)
+        n = self.time.size
+        if time.ndim != 1 or not np.isfinite(time).all():
+            raise ValueError("Prediction times must be a finite vector")
+        if m.shape != (n,) or v.shape not in ((n,), (n, n)):
+            raise ValueError("Expected a mean vector and variances or full covariance")
+        if (
+            not np.isfinite(m).all()
+            or not np.isfinite(v).all()
+            or np.any((v if v.ndim == 1 else v.diagonal()) < 0)
+        ):
+            raise ValueError("Invalid variational moments")
         cov = training_covariance(kernel, self.time)
         factor = cho_factor(cov)
         alpha = cho_solve(factor, m)
         # Kstar
         Kstar = self._predict_kernel_matrix(kernel, time)
         # Kstarstar
-        Kstarstar = self._kernel_matrix(kernel, time)
+        prior = kernels._diagonal(kernel, time) + 1.25e-12
         y_mean = Kstar @ alpha
         projected = cho_solve(factor, Kstar.T)
-        v = np.asarray(v)
         correction = v[:, None] * projected if v.ndim == 1 else v @ projected
-        y_var = np.diag(Kstarstar) + np.sum(projected * (correction - Kstar.T), axis=0)
-        return y_mean, y_var
-
-
-GP = GaussianProcess
+        y_var = prior + np.sum(projected * (correction - Kstar.T), axis=0)
+        return y_mean, np.maximum(y_var, 0)

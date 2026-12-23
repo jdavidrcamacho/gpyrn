@@ -28,11 +28,58 @@ def _cross_covariance(kernel, t1, t2):
     return cross(kernel)
 
 
+def _diagonal(kernel, time):
+    """Evaluate marginal prior variances without a dense test matrix."""
+    if isinstance(kernel, WhiteNoise):
+        return np.full(time.shape, kernel.pars[0] ** 2)
+    if isinstance(kernel, Sum):
+        return _diagonal(kernel.k1, time) + _diagonal(kernel.k2, time)
+    if isinstance(kernel, Multiplication):
+        return _diagonal(kernel.k1, time) * _diagonal(kernel.k2, time)
+    return _evaluate(kernel, np.zeros_like(time, dtype=float), time, time)
+
+
 class CovarianceFunction:
     """Base class for covariance functions used by GPRN nodes and weights."""
 
     def __init__(self, *args):
         self.pars = np.array(args, dtype=float)
+        self._validate(self.pars)
+
+    def _validate(self, values):
+        """Check the domain before construction or a parameter update."""
+        if values.ndim != 1 or not np.isfinite(values).all():
+            raise ValueError("Kernel parameters must be finite scalars")
+        positive = {
+            "P",
+            "ell",
+            "le",
+            "lp",
+            "elle",
+            "ellp",
+            "ell_e",
+            "ell_p",
+            "ell_1",
+            "ell_2",
+            "alpha",
+            "alpha1",
+            "alpha2",
+            "l",
+            "eta",
+        }
+        for name, value in zip(getattr(self, "_param_names", ()), values):
+            if name in positive and value <= 0:
+                raise ValueError(f"{name} must be positive")
+            if name == "N" and (value < 1 or not value.is_integer()):
+                raise ValueError("N must be a positive integer")
+        if isinstance(self, GammaExp) and not 0 < values[1] <= 2:
+            raise ValueError("gamma must be in (0, 2]")
+        if isinstance(self, Polynomial):
+            _, a, b, degree = values
+            if min(a, b, degree) < 0 or not degree.is_integer():
+                raise ValueError(
+                    "Polynomial needs nonnegative a, b and integer degree >= 0"
+                )
 
     def __call__(self, r, t1=None, t2=None):
         raise NotImplementedError
@@ -55,14 +102,13 @@ class CovarianceFunction:
         msg = f"too few parameters for kernel {self.__class__.__name__}"
         if len(p) < self.pars.size:
             raise ValueError(msg)
-        if len(p) > self.pars.size:
-            p = list(p)
-            self.pars = np.array(p[: self.pars.size], dtype=float)
-            for _ in range(self.pars.size):
-                p.pop(0)
-            return np.array(p)
-        else:
-            self.pars = p
+        n = self.pars.size
+        values = np.asarray(p[:n], dtype=float)
+        self._validate(values)
+        self.pars = values.copy()
+        for name, value in zip(getattr(self, "_attributes", ()), self.pars):
+            setattr(self, name, value)
+        return p[n:] if len(p) > n else None
 
     def __add__(self, b):
         return Sum(self, b)
@@ -83,11 +129,20 @@ class _operator(CovarianceFunction):
     def __init__(self, k1, k2):
         self.k1 = k1
         self.k2 = k2
-        self.kerneltype = "complex"
+        self._param_names = tuple(
+            f"{side}.{name}"
+            for side, child in (("left", k1), ("right", k2))
+            for name in child._param_names
+        )
         self.pars = np.r_[self.k1.pars, self.k2.pars]
         self.requires_absolute_times = any(
             getattr(k, "requires_absolute_times", False) for k in (k1, k2)
         )
+
+    def _validate(self, values):
+        split = self.k1.pars.size
+        self.k1._validate(values[:split])
+        self.k2._validate(values[split:])
 
     def get_parameters(self):
         """Return parameters from both child kernels."""
@@ -99,6 +154,7 @@ class _operator(CovarianceFunction):
         required = self.k1.pars.size + self.k2.pars.size
         if len(p) < required:
             raise ValueError(f"too few parameters for kernel {self.__class__.__name__}")
+        self._validate(np.asarray(p[:required], dtype=float))
         remainder = self.k1.set_parameters(p)
         if remainder is None:
             remainder = np.array([], dtype=float)
@@ -136,7 +192,6 @@ class _unary_operator(CovarianceFunction):
             raise ValueError(msg)
 
         self.k = k
-        self.kerneltype = "complex_unary"
         self.pars = self.k.pars
 
         self._param_names = self.k._param_names
@@ -148,7 +203,6 @@ class Derivative(_unary_operator):
         return self.k._dkdxidj(r)
 
     def __repr__(self):
-        self.k.pars = self.pars
         return "d {0}".format(self.k)
 
     @_array_input
@@ -178,7 +232,7 @@ class Constant(CovarianceFunction):
 
     def __call__(self, r):
         c = self.pars[0]
-        return np.full_like(r, c**2)
+        return np.full_like(r, c**2, dtype=float)
 
 
 class WhiteNoise(CovarianceFunction):
@@ -253,7 +307,7 @@ class Periodic(CovarianceFunction):
     Args:
         theta: Amplitude
         P: Period
-        ell: Lenght scale
+        ell: Length scale
 
     Note: Parameterization
         Note that the periodic kernel is sometimes parameterized differently,
@@ -347,10 +401,8 @@ class RationalQuadratic(CovarianceFunction):
         return θ**2 * (1 + 0.5 * r**2 / (α * ell**2)) ** (-α)
 
 
-class RQP(CovarianceFunction):
-    """
-    Product between the periodic kernel and the rational quadratic kernel that
-    we call RQP kernel.
+class RQPeriodic(CovarianceFunction):
+    """Product of a periodic squared exponential and a rational quadratic.
 
     Args:
         theta: Amplitude
@@ -360,11 +412,11 @@ class RQP(CovarianceFunction):
         ellp: Periodic length scale
     """
 
-    _param_names = "theta", "alpha", "elle", "ellp", "P"
-    _tag = "RQP"
+    _param_names = "theta", "alpha", "elle", "P", "ellp"
+    _tag = "RQPeriodic"
 
     def __init__(self, theta: float, alpha: float, elle: float, P: float, ellp: float):
-        super(RQP, self).__init__(theta, alpha, elle, P, ellp)
+        super(RQPeriodic, self).__init__(theta, alpha, elle, P, ellp)
 
     def __call__(self, r):
         θ, α, ℓe, P, ℓp = self.pars
@@ -478,9 +530,10 @@ class Linear(CovarianceFunction):
 
     requires_absolute_times = True
 
+    _param_names = _attributes = ("c",)
+
     def __init__(self, c):
         super(Linear, self).__init__(c)
-        self.tag = "LIN"
         self.c = c
 
     def __call__(self, r, t1, t2):
@@ -494,12 +547,13 @@ class GammaExp(CovarianceFunction):
     Args:
         theta: Amplitude
         gamma: Shape parameter ( 0 < gamma <= 2)
-        l: Lenght scale
+        l: Length scale
     """
+
+    _param_names = _attributes = ("theta", "gamma", "l")
 
     def __init__(self, theta, gamma, l):
         super(GammaExp, self).__init__(theta, gamma, l)
-        self.tag = "GammaExp"
         self.theta = theta
         self.gamma = gamma
         self.l = l
@@ -513,18 +567,18 @@ class Polynomial(CovarianceFunction):
     the polynomial kernel
 
     Args:
-        theta: Amplitude ???
-        a: Real value > 0
+        theta: Amplitude
+        a: Real value >= 0
         b: Real value >= 0
-        c: Integer value
-        wn: White noise amplitude
+        c: Nonnegative integer degree
     """
 
     requires_absolute_times = True
 
+    _param_names = _attributes = ("theta", "a", "b", "c")
+
     def __init__(self, theta, a, b, c):
         super(Polynomial, self).__init__(theta, a, b, c)
-        self.tag = "POLY"
         self.theta = theta
         self.a = a
         self.b = b
@@ -540,53 +594,25 @@ class Polynomial(CovarianceFunction):
 
 class Piecewise(CovarianceFunction):
     """
-    third-order piecewise polynomial kernel
+    Compactly supported one-dimensional covariance with support radius eta/2.
 
     Args:
         eta: float
     """
 
+    _param_names = _attributes = ("eta",)
+
     def __init__(self, eta):
         super(Piecewise, self).__init__(eta)
         self.eta = eta
-        self.type = "unknown"
 
     def __call__(self, r):
-        r = r / (0.5 * self.pars[0])
-        piecewise = (3 * np.abs(r) + 1) * (1 - np.abs(r)) ** 3
-        piecewise = np.where(np.abs(r) > 1, 0, piecewise)
-        return piecewise
+        u = np.minimum(np.abs(r) / (0.5 * self.pars[0]), 1.0)
+        return (3 * u + 1) * (1 - u) ** 3
 
 
-##### Here lies the weird kernels I've worked on
-class Paciorek(CovarianceFunction):
-    """
-    Definition of the modified Paciorek's kernel (stationary version).
-
-    Args:
-        amplitude: float
-        ell_1: float
-        ell_2: float
-
-    """
-
-    def __init__(self, amplitude, ell_1, ell_2):
-        super(Paciorek, self).__init__(amplitude, ell_1, ell_2)
-        self.amplitude = amplitude
-        self.ell_1 = ell_1
-        self.ell_2 = ell_2
-        self.params_number = 3
-
-    def __call__(self, r):
-        a = np.sqrt(2 * self.ell_1 * self.ell_2 / (self.ell_1**2 + self.ell_2**2))
-        b = np.exp(-2 * r * r / (self.ell_1**2 + self.ell_2**2))
-        return self.amplitude**2 * a * b
-
-
-class NewPeriodic(CovarianceFunction):
-    """
-    Definition of a new periodic kernel derived from mapping the rational
-    quadratic kernel to the 2D space u(x) = (cos x, sin x)
+class PeriodicRQ(CovarianceFunction):
+    """Rational quadratic evaluated on a circular embedding of time.
 
     Args:
         amplitude: float
@@ -595,13 +621,14 @@ class NewPeriodic(CovarianceFunction):
         l: float
     """
 
+    _param_names = _attributes = ("amplitude", "alpha2", "P", "l")
+
     def __init__(self, amplitude, alpha2, P, l):
-        super(NewPeriodic, self).__init__(amplitude, alpha2, P, l)
+        super(PeriodicRQ, self).__init__(amplitude, alpha2, P, l)
         self.amplitude = amplitude
         self.alpha2 = alpha2
         self.P = P
         self.l = l
-        self.params_number = 4
 
     def __call__(self, r):
         a = (
@@ -610,11 +637,8 @@ class NewPeriodic(CovarianceFunction):
         return self.amplitude**2 * a
 
 
-class QuasiNewPeriodic(CovarianceFunction):
-    """
-    Definition of a new quasi-periodic kernel. Derived from mapping the rational
-    quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
-    a squared exponential kernel
+class QuasiPeriodicRQ(CovarianceFunction):
+    """Product of PeriodicRQ and a squared exponential.
 
     Args:
         amplitude: float
@@ -624,14 +648,15 @@ class QuasiNewPeriodic(CovarianceFunction):
         ell_p: float
     """
 
+    _param_names = _attributes = ("amplitude", "alpha2", "ell_e", "P", "ell_p")
+
     def __init__(self, amplitude, alpha2, ell_e, P, ell_p):
-        super(QuasiNewPeriodic, self).__init__(amplitude, alpha2, ell_e, P, ell_p)
+        super(QuasiPeriodicRQ, self).__init__(amplitude, alpha2, ell_e, P, ell_p)
         self.amplitude = amplitude
         self.alpha2 = alpha2
         self.ell_e = ell_e
         self.P = P
         self.ell_p = ell_p
-        self.params_number = 5  # number of hyperparameters
 
     def __call__(self, r):
         a = (
@@ -644,30 +669,37 @@ class QuasiNewPeriodic(CovarianceFunction):
         return self.amplitude**2 * a * b
 
 
-class NewRQP(CovarianceFunction):
-    """
-    Definition of a new quasi-periodic kernel. Derived from mapping the rational
-    quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
-    a rational quadratic kernel
+class DoubleRQPeriodic(CovarianceFunction):
+    """Product of PeriodicRQ and a rational quadratic.
 
     Args:
         amplitude: float
-        alpha1: float
-        ell_e: float
-        P: float
-        ell_p: float
-        alpha2: float
+        alpha1: Shape of the aperiodic rational quadratic.
+        alpha2: Shape of the periodic rational quadratic.
+        ell_e: Aperiodic length scale.
+        P: Period.
+        ell_p: Periodic length scale.
     """
 
+    _param_names = _attributes = (
+        "amplitude",
+        "alpha1",
+        "alpha2",
+        "ell_e",
+        "P",
+        "ell_p",
+    )
+
     def __init__(self, amplitude, alpha1, alpha2, ell_e, P, ell_p):
-        super(NewRQP, self).__init__(amplitude, alpha1, alpha2, ell_e, P, ell_p)
+        super(DoubleRQPeriodic, self).__init__(
+            amplitude, alpha1, alpha2, ell_e, P, ell_p
+        )
         self.amplitude = amplitude
         self.alpha1 = alpha1
         self.alpha2 = alpha2
         self.ell_e = ell_e
         self.P = P
         self.ell_p = ell_p
-        self.params_number = 5  # number of hyperparameters
 
     def __call__(self, r):
         a = (
@@ -696,19 +728,20 @@ class HarmonicPeriodic(CovarianceFunction):
     requires_absolute_times = True
     _param_names = "N", "theta", "P", "ell"
 
+    _attributes = ("N", "amplitude", "P", "ell")
+
     def __init__(self, N, amplitude, P, ell):
         super(HarmonicPeriodic, self).__init__(N, amplitude, P, ell)
         self.N = N
         self.amplitude = amplitude
         self.ell = ell
         self.P = P
-        self.params_number = 4  # number of hyperparameters
 
     def __call__(self, r, t1=None, t2=None):
         if t2 is None:
             t1, t2 = r, t1
         N, amplitude, period, ell = self.pars
-        harmonics = np.arange(1, int(round(N)) + 1, dtype=float)
+        harmonics = np.arange(1, int(N) + 1, dtype=float)
 
         def coordinates(t):
             phase = 2 * np.pi * np.asarray(t)[..., None] * harmonics / period
@@ -737,6 +770,8 @@ class QuasiHarmonicPeriodic(CovarianceFunction):
     requires_absolute_times = True
     _param_names = "N", "theta", "le", "P", "lp"
 
+    _attributes = ("N", "amplitude", "ell_e", "P", "ell_p")
+
     def __init__(self, N, amplitude, ell_e, P, ell_p):
         super(QuasiHarmonicPeriodic, self).__init__(N, amplitude, ell_e, P, ell_p)
         self.N = N
@@ -744,7 +779,6 @@ class QuasiHarmonicPeriodic(CovarianceFunction):
         self.ell_e = ell_e
         self.P = P
         self.ell_p = ell_p
-        self.params_number = 5  # number of hyperparameters
 
     def __call__(self, r, t1=None, t2=None):
         if t2 is None:
@@ -753,63 +787,3 @@ class QuasiHarmonicPeriodic(CovarianceFunction):
         periodic = HarmonicPeriodic(N, 1.0, period, ell_p)(t1, t2)
         evolution = np.exp(-0.5 * (t1 - t2) ** 2 / ell_e**2)
         return amplitude**2 * periodic * evolution
-
-
-class CosPeriodic(CovarianceFunction):
-    """
-    Periodic kernel derived by mapping the squared exponential kernel into thw
-    2D space u(t) = [cos(t + phi), sin(t + phi)]
-
-    SPOILER ALERT: If you do the math the phi terms disappear
-
-    Args:
-        amplitude: float
-        P: float
-        ell_p: float
-        phi: float
-    """
-
-    def __init__(self, amplitude, P, ell):
-        super(CosPeriodic, self).__init__(amplitude, P, ell)
-        self.amplitude = amplitude
-        self.ell = ell
-        self.P = P
-        self.params_number = 3  # number of hyperparameters
-
-    def __call__(self, r):
-        amplitude, period, ell = self.pars
-        return amplitude**2 * np.exp(
-            -2 * np.sin(np.pi * np.abs(r) / period) ** 2 / ell**2
-        )
-
-
-class QuasiCosPeriodic(CovarianceFunction):
-    """
-    This kernel is the product between the cosPeriodic kernel
-    and the squared exponential kernel, it is just another the quasi-periodic
-    kernel.
-
-    Args:
-        amplitude: float
-        ell_e: float
-        ell_p: float
-        P: float
-    """
-
-    def __init__(self, amplitude, ell_e, P, ell_p):
-        super(QuasiCosPeriodic, self).__init__(amplitude, ell_e, P, ell_p)
-        self.amplitude = amplitude
-        self.ell_e = ell_e
-        self.P = P
-        self.ell_p = ell_p
-        self.params_number = 4
-
-    def __call__(self, r):
-        amplitude, ell_e, period, ell_p = self.pars
-        return amplitude**2 * np.exp(
-            -2 * np.sin(np.pi * np.abs(r) / period) ** 2 / ell_p**2
-            - r**2 / (2 * ell_e**2)
-        )
-
-
-covFunction = CovarianceFunction

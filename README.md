@@ -27,25 +27,49 @@ predictive calibration must be validated for each scientific application.
 ---
 ## Installation
 
-gpyrn supports Python 3.11–3.14 and uses
+gpyrn supports Python 3.11–3.15 and uses
 [Poetry](https://python-poetry.org/) for development:
 
 ```bash
 poetry install
 ```
 
-The numerical core installs NumPy and SciPy. Plotting and sampling tools are
-optional:
+Matplotlib is installed by default alongside NumPy, SciPy and threadpoolctl.
+Install the optional sampling and corner plot tools for the MCMC examples with
 
 ```bash
 poetry install --extras examples
 ```
 
-Users installing from PyPI can select the same extras with:
+Users installing from PyPI can select the same extras with
 
 ```bash
 python -m pip install "gpyrn[examples]"
 ```
+
+On Python 3.15, installing the optional MCMC tools may require HDF5 development
+headers to build h5py (libhdf5-dev on Ubuntu).
+
+## Breaking changes in 3.2.0
+
+- The periodic rational quadratic kernels are now named PeriodicRQ,
+  QuasiPeriodicRQ, DoubleRQPeriodic and RQPeriodic. Use these class names
+  directly. Constructor argument order is unchanged.
+- Use Periodic and QuasiPeriodic for the two cosine-based duplicates.
+  For the fixed-scale Paciorek covariance, use SquaredExponential with
+  length scale sqrt(s / 4) and amplitude A × (2 × ℓ₁ × ℓ₂ / s)^(1/4),
+  where s = ℓ₁² + ℓ₂² and A is the original amplitude.
+- Older class, method and utility aliases have been removed. Use
+  MeanFieldInference, NonparametricInference, GaussianProcess and their
+  documented methods. Install gpyrn directly for plotting.
+- Use positive periods, length scales and rational quadratic shape parameters.
+  GammaExp requires 0 < gamma ≤ 2. Polynomial requires nonnegative coefficients
+  and a nonnegative integer degree. Harmonic counts must be positive integers.
+- The default GaussianProcess measurement errors are now a vector. Refit after
+  changing parameters. The MCMC helper refuses to overwrite an existing
+  gprn.h5 file. Pass backend=None for an in-memory chain.
+- Recheck results from previously updated periodic kernels, eccentric orbits
+  and Bayesian evidence estimators after upgrading.
 
 ---
 ## Quick start

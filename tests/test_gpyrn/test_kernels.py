@@ -105,14 +105,6 @@ def test_derivative_covariances_match_finite_differences(kernel):
     assert np.allclose(kernel._dkdxidj(r), numeric, rtol=2e-5, atol=2e-5)
 
 
-def test_periodic_aliases_have_amplitude_on_the_diagonal():
-    r = np.array([0.0, 0.3, 1.1])
-    periodic = kernels.Periodic(2.0, 5.0, 0.7)
-    cosine_periodic = kernels.CosPeriodic(2.0, 5.0, 0.7)
-    assert np.allclose(cosine_periodic(r), periodic(r))
-    assert cosine_periodic(r)[0] == pytest.approx(4.0)
-
-
 def test_harmonic_kernel_is_finite_at_removable_singularities():
     time = np.array([0.0, 2.5, 5.0])
     covariance = kernels.HarmonicPeriodic(3, 2.0, 5.0, 1.2)(
@@ -138,7 +130,7 @@ def test_polynomial_kernel_uses_amplitude():
             kernels.RationalQuadratic(2.0, 1.5, 3.0),
             lambda r: 4.0 * (1.0 + 0.5 * r**2 / (1.5 * 9.0)) ** -1.5,
         ),
-        (kernels.RQP(2.0, 1.5, 3.0, 5.0, 0.75), None),
+        (kernels.RQPeriodic(2.0, 1.5, 3.0, 5.0, 0.75), None),
         (
             kernels.Cosine(2.0, 5.0),
             lambda r: 4.0 * np.cos(2.0 * np.pi * np.abs(r) / 5.0),
@@ -169,12 +161,9 @@ def test_polynomial_kernel_uses_amplitude():
             lambda r: 4.0 * np.exp(-((np.abs(r) / 3.0) ** 1.5)),
         ),
         (kernels.Piecewise(2.0), None),
-        (kernels.Paciorek(2.0, 1.0, 3.0), None),
-        (kernels.NewPeriodic(2.0, 1.5, 5.0, 0.75), None),
-        (kernels.QuasiNewPeriodic(2.0, 1.5, 3.0, 5.0, 0.75), None),
-        (kernels.NewRQP(2.0, 1.5, 2.0, 3.0, 5.0, 0.75), None),
-        (kernels.CosPeriodic(2.0, 5.0, 0.75), None),
-        (kernels.QuasiCosPeriodic(2.0, 3.0, 5.0, 0.75), None),
+        (kernels.PeriodicRQ(2.0, 1.5, 5.0, 0.75), None),
+        (kernels.QuasiPeriodicRQ(2.0, 1.5, 3.0, 5.0, 0.75), None),
+        (kernels.DoubleRQPeriodic(2.0, 1.5, 2.0, 3.0, 5.0, 0.75), None),
     ],
 )
 def test_stationary_kernel_families_return_finite_values(kernel, expected):
