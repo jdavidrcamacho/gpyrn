@@ -1,6 +1,6 @@
 # Installation
 
-gpyrn supports Python 3.11–3.14.
+gpyrn supports Python 3.11–3.15.
 
 ## Using pip
 
@@ -10,7 +10,9 @@ Install the numerical inference core from PyPI:
 python -m pip install gpyrn
 ```
 
-Install the plotting and MCMC dependencies when needed:
+Matplotlib is included by default. For MCMC and corner plots, install the
+examples extra. On Python 3.15, a source build of h5py may need HDF5 development
+headers (libhdf5-dev on Ubuntu).
 
 ```bash
 python -m pip install "gpyrn[examples]"
@@ -27,6 +29,6 @@ poetry install --all-extras
 make check-all
 ```
 
-GitHub Actions checks formatting, linting, typing, tests on Python 3.11–3.14, and
+GitHub Actions checks formatting, linting, typing, tests on Python 3.11–3.15, and
 the built wheel and source distribution. Report problems in the
 [GitHub issue tracker](https://github.com/jdavidrcamacho/gpyrn/issues).

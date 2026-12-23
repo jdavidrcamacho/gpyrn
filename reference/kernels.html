@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kernels &mdash; gpyrn 3.1.0 documentation</title>
+  <title>Kernels &mdash; gpyrn 3.2.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
 
   
       <script src="../_static/jquery.js?v=5d32c60e"></script>
       <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="../_static/documentation_options.js?v=dd1205ac"></script>
+      <script src="../_static/documentation_options.js?v=4f6ddb47"></script>
       <script src="../_static/doctools.js?v=fd6eb6e6"></script>
       <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script>window.MathJax = {"options": {"processHtmlClass": "tex2jax_process|mathjax_process|math|output_area"}}</script>
@@ -92,16 +92,6 @@ $<span class="math notranslate nohighlight">\(
      K_{ij} = c^2
    \)</span>$</p>
 <p>:param c: Constant value</p>
-<p>.. py:class:: CosPeriodic(amplitude, P, ell)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Periodic kernel derived by mapping the squared exponential kernel into thw
-2D space u(t) = [cos(t + phi), sin(t + phi)]</p>
-<p>SPOILER ALERT: If you do the math the phi terms disappear</p>
-<p>:param amplitude: float
-:param P: float
-:param ell_p: float
-:param phi: float</p>
 <p>.. py:class:: Cosine(theta: float, P: float)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
@@ -120,6 +110,16 @@ $<span class="math notranslate nohighlight">\(
 <div class="highlight-none notranslate"><div class="highlight"><pre><span></span>  Update the differentiated kernel parameters.
 </pre></div>
 </div>
+<p>.. py:class:: DoubleRQPeriodic(amplitude, alpha1, alpha2, ell_e, P, ell_p)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Product of PeriodicRQ and a rational quadratic.</p>
+<p>:param amplitude: float
+:param alpha1: Shape of the aperiodic rational quadratic.
+:param alpha2: Shape of the periodic rational quadratic.
+:param ell_e: Aperiodic length scale.
+:param P: Period.
+:param ell_p: Periodic length scale.</p>
 <p>.. py:class:: Exponential(theta: float, ell: float)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
@@ -135,7 +135,7 @@ $<span class="math notranslate nohighlight">\(
 <p>the gamma-exponential kernel</p>
 <p>:param theta: Amplitude
 :param gamma: Shape parameter ( 0 &lt; gamma &lt;= 2)
-:param l: Lenght scale</p>
+:param l: Length scale</p>
 <p>.. py:class:: HarmonicPeriodic(N, amplitude, P, ell)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
@@ -169,34 +169,6 @@ in the matern family of kernels</p>
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels._operator</span></code></p>
 <p>Product of two covariance functions</p>
-<p>.. py:class:: NewPeriodic(amplitude, alpha2, P, l)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Definition of a new periodic kernel derived from mapping the rational
-quadratic kernel to the 2D space u(x) = (cos x, sin x)</p>
-<p>:param amplitude: float
-:param alpha2: float
-:param P: float
-:param l: float</p>
-<p>.. py:class:: NewRQP(amplitude, alpha1, alpha2, ell_e, P, ell_p)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Definition of a new quasi-periodic kernel. Derived from mapping the rational
-quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
-a rational quadratic kernel</p>
-<p>:param amplitude: float
-:param alpha1: float
-:param ell_e: float
-:param P: float
-:param ell_p: float
-:param alpha2: float</p>
-<p>.. py:class:: Paciorek(amplitude, ell_1, ell_2)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Definition of the modified Paciorek’s kernel (stationary version).</p>
-<p>:param amplitude: float
-:param ell_1: float
-:param ell_2: float</p>
 <p>.. py:class:: Periodic(theta: float, P: float, ell: float)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
@@ -206,34 +178,31 @@ $<span class="math notranslate nohighlight">\(
    \)</span>$</p>
 <p>:param theta: Amplitude
 :param P: Period
-:param ell: Lenght scale</p>
+:param ell: Length scale</p>
 <p>Note: Parameterization
 Note that the periodic kernel is sometimes parameterized differently,
 namely using <span class="math notranslate nohighlight">\(\Gamma = 2/\ell^2\)</span>.</p>
+<p>.. py:class:: PeriodicRQ(amplitude, alpha2, P, l)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Rational quadratic evaluated on a circular embedding of time.</p>
+<p>:param amplitude: float
+:param alpha2: float
+:param P: float
+:param l: float</p>
 <p>.. py:class:: Piecewise(eta)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>third-order piecewise polynomial kernel</p>
+<p>Compactly supported one-dimensional covariance with support radius eta/2.</p>
 <p>:param eta: float</p>
 <p>.. py:class:: Polynomial(theta, a, b, c)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
 <p>the polynomial kernel</p>
-<p>:param theta: Amplitude ???
-:param a: Real value &gt; 0
+<p>:param theta: Amplitude
+:param a: Real value &gt;= 0
 :param b: Real value &gt;= 0
-:param c: Integer value
-:param wn: White noise amplitude</p>
-<p>.. py:class:: QuasiCosPeriodic(amplitude, ell_e, P, ell_p)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>This kernel is the product between the cosPeriodic kernel
-and the squared exponential kernel, it is just another the quasi-periodic
-kernel.</p>
-<p>:param amplitude: float
-:param ell_e: float
-:param ell_p: float
-:param P: float</p>
+:param c: Nonnegative integer degree</p>
 <p>.. py:class:: QuasiHarmonicPeriodic(N, amplitude, ell_e, P, ell_p)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
@@ -242,17 +211,6 @@ with a N number of harmonics. Comes from the multiplication of the
 squared exponential by the HarmonicPeriodic</p>
 <p>:param N: int
 :param amplitude: float
-:param ell_e: float
-:param P: float
-:param ell_p: float</p>
-<p>.. py:class:: QuasiNewPeriodic(amplitude, alpha2, ell_e, P, ell_p)
-:module: gpyrn.kernels</p>
-<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Definition of a new quasi-periodic kernel. Derived from mapping the rational
-quadratic kernel to the 2D space u(x) = (cos x, sin x) and multiplying it by
-a squared exponential kernel</p>
-<p>:param amplitude: float
-:param alpha2: float
 :param ell_e: float
 :param P: float
 :param ell_p: float</p>
@@ -273,11 +231,19 @@ $<span class="math notranslate nohighlight">\(
 The <code class="docutils literal notranslate"><span class="pre">QuasiPeriodic</span></code> kernel is implemented on its own for convenience,
 but it is exactly equivalent to the product of a <code class="docutils literal notranslate"><span class="pre">SquaredExponential</span></code>
 and a <code class="docutils literal notranslate"><span class="pre">Periodic</span></code> kernel with the same parameters.</p>
-<p>.. py:class:: RQP(theta: float, alpha: float, elle: float, P: float, ellp: float)
+<p>.. py:class:: QuasiPeriodicRQ(amplitude, alpha2, ell_e, P, ell_p)
 :module: gpyrn.kernels</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
-<p>Product between the periodic kernel and the rational quadratic kernel that
-we call RQP kernel.</p>
+<p>Product of PeriodicRQ and a squared exponential.</p>
+<p>:param amplitude: float
+:param alpha2: float
+:param ell_e: float
+:param P: float
+:param ell_p: float</p>
+<p>.. py:class:: RQPeriodic(theta: float, alpha: float, elle: float, P: float, ellp: float)
+:module: gpyrn.kernels</p>
+<p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
+<p>Product of a periodic squared exponential and a rational quadratic.</p>
 <p>:param theta: Amplitude
 :param alpha: Alpha of the rational quadratic kernel
 :param elle: Aperiodic length scale
@@ -313,9 +279,6 @@ $<span class="math notranslate nohighlight">\(
      K_{ij} = w^2 \, \delta_{ij}
    \)</span>$</p>
 <p>:param w: White noise amplitude</p>
-<p>.. py:attribute:: covFunction
-:module: gpyrn.kernels</p>
-<p>alias of :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.kernels.CovarianceFunction</span></code></p>
 </section>
 
 

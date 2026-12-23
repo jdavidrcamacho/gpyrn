@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mean functions &mdash; gpyrn 3.1.0 documentation</title>
+  <title>Mean functions &mdash; gpyrn 3.2.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
 
   
       <script src="../_static/jquery.js?v=5d32c60e"></script>
       <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="../_static/documentation_options.js?v=dd1205ac"></script>
+      <script src="../_static/documentation_options.js?v=4f6ddb47"></script>
       <script src="../_static/doctools.js?v=fd6eb6e6"></script>
       <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/js/theme.js"></script>
@@ -107,13 +107,18 @@ derives from <code class="docutils literal notranslate"><span class="pre">MeanFu
 <p>.. py:class:: MultiConstant(offsets: ~numpy.ndarray, obsid: ~numpy.ndarray, time: ~numpy.ndarray)
 :module: gpyrn.means</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
-<p>Contant mean function for multiple instruments</p>
+<p>Constant mean function for multiple instruments</p>
 <p>:param offsets: Values of the between-instrument offsets and the average
 value of the last instrument: [off_1, off_2, …, avg_n]
 Offsets are relative to the last instrument.
 :param obsid: Indices of observations corresponding to each instrument. These
 should be one-based: [1, 1, …, 2, 2, 2, …, 3]
 :param time: Observed times. Should be the same size as <code class="docutils literal notranslate"><span class="pre">obsid</span></code>.</p>
+<p>.. py:method:: MultiConstant.time_bins()
+:module: gpyrn.means</p>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>  Return the first time and midpoints between instrument changes.
+</pre></div>
+</div>
 <p>.. py:class:: Parabola(quad: float, slope: float, intercept: float)
 :module: gpyrn.means</p>
 <p>Bases: :py:class:<code class="docutils literal notranslate"><span class="pre">~gpyrn.means.MeanFunction</span></code></p>
